@@ -1,4 +1,4 @@
-import { Engine } from './wasm/ring_bhs.js';
+import { Engine } from './wasm/ring_bhs.js?v=2';
 
 export const ACTIONS = ['silence', 'false0', 'false1'];
 export const POLICIES = [...ACTIONS, 'alternate'];
@@ -7,8 +7,8 @@ export const key = (event, agent) => `${event}:${agent}`;
 
 function validPolicy(value) { if (!POLICIES.includes(value)) throw new Error('Unknown default action.'); return value; }
 function validateOverride(rule, config) {
-  if (!rule || !Number.isInteger(rule.event) || rule.event < 0 || rule.event >= 200 || !config.byzantine.includes(rule.agent) || !ACTIONS.includes(rule.action)) {
-    throw new Error('Invalid override: choose an event from 1–200, a Byzantine agent, and an allowed message action.');
+  if (!rule || !Number.isInteger(rule.event) || rule.event < 0 || rule.event >= 1000 || !config.byzantine.includes(rule.agent) || !ACTIONS.includes(rule.action)) {
+    throw new Error('Invalid override: choose an event from 1–1000, a Byzantine agent, and an allowed message action.');
   }
   return { event: rule.event, agent: rule.agent, action: rule.action };
 }
@@ -49,7 +49,7 @@ export class Session {
   resolve(pending) {
     const rule = this.overrides.get(key(pending.event, pending.agent));
     if (rule) {
-      if (!pending.allowed.includes(rule.action)) throw new Error(`Event ${pending.event + 1}, A${pending.agent}: that port leads to the actual black hole. Correct the override or choose a legal action here.`);
+      if (!pending.allowed.includes(rule.action)) throw new Error(`Event ${pending.event + 1}, A${pending.agent + 1}: that port leads to the actual black hole. Correct the override or choose a legal action here.`);
       return rule.action;
     }
     let action = this.policies[pending.agent] || 'silence';
@@ -57,6 +57,7 @@ export class Session {
     return pending.allowed.includes(action) ? action : 'silence';
   }
   advance(decisions = null) {
+    if (this.cursor >= 4000) throw new Error('This replay has reached 4,000 rounds. Export it, then create a new run to continue experimenting.');
     const historical = decisions === null && this.cursor < this.transitions.length;
     const batch = decisions ?? (historical ? this.transitions[this.cursor] : this.state.pending.map(p => ({ agent: p.agent, action: this.resolve(p) })));
     const next = JSON.parse(this.engine.step(JSON.stringify(batch)));
@@ -84,14 +85,14 @@ export class Session {
   }
   export() {
     return {
-      format: 'ring-bhs-run', version: 1, config: this.config,
+      format: 'ring-bhs-run', version: 2, protocol: this.config.algorithm, config: this.config,
       policies: this.policies, overrides: [...this.overrides.values()],
       transitions: this.transitions, cursor: this.cursor,
     };
   }
   static import(data) {
-    if (!data || data.format !== 'ring-bhs-run' || data.version !== 1 || !Array.isArray(data.transitions) || data.transitions.length > 600 || !Array.isArray(data.overrides) || data.overrides.length > 4000 || !data.policies || typeof data.policies !== 'object' || Array.isArray(data.policies)) {
-      throw new Error('This is not a supported Ring Lab run (version 1).');
+    if (!data || data.format !== 'ring-bhs-run' || data.version !== 2 || !['one_two_two', 'two_forward_one_back'].includes(data.protocol) || data.protocol !== data.config?.algorithm || !Array.isArray(data.transitions) || data.transitions.length > 4000 || !Array.isArray(data.overrides) || data.overrides.length > 4000 || !data.policies || typeof data.policies !== 'object' || Array.isArray(data.policies)) {
+      throw new Error('Import requires an algorithm-tagged run (version 2). Old group-scout runs use a different algorithm and cannot be replayed here.');
     }
     const candidate = new Session(data.config);
     try {

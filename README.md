@@ -1,93 +1,154 @@
-# Ring Lab — Black Hole Search
+# Ring Lab — Rust/Wasm Black Hole Search
 
-[Open the ring viewer](https://drdebmath.github.io/BlackHoleSearch/) ·
-[Open the original simulators](https://drdebmath.github.io/BlackHoleSearch/legacy/)
+[Open the viewer](https://drdebmath.github.io/BlackHoleSearch/) ·
+[Original simulators](https://drdebmath.github.io/BlackHoleSearch/legacy/)
 
-An HTML/SVG viewer with a **Rust simulation core compiled to WebAssembly**.
-The engine runs entirely in the browser, with no server process or third-party
-runtime dependencies. The root page supports **only oriented rings**. The
-original two JavaScript simulators, including their topology controls, are
-preserved in `legacy/` with their own `index.html`, scripts, styles, and README.
+The simulation and action validation run in **Rust compiled to WebAssembly**.
+Plain HTML/JavaScript renders the ring, schedules adversarial writes, and
+replays the Rust transitions. No HTTP backend service or npm dependency is
+needed. Select either algorithm, then **Create new run**.
 
-## Model
+## Shared model
 
-- A synchronous ring of 3–40 nodes. Home `v0` is safe; there is exactly one
-  always-active black hole at another node.
-- Local port `0` is clockwise, `(v + 1) mod n`; port `1` is counterclockwise,
-  `(v - 1 + n) mod n`. Node labels are visualization identifiers.
-- All agents start at home. Select any Byzantine subset of the 3–20 agents,
-  leaving at least three honest agents (`k >= f + 3`).
-- **Every agent follows the movement, probing, waiting, and scheduling rules.**
-  The black hole destroys Byzantine and honest agents alike.
-- At each writing opportunity, a living Byzantine agent can only:
-  1. omit its write;
-  2. write a false warning that its port-0 neighbor is the black hole; or
-  3. write a false warning that its port-1 neighbor is the black hole.
-- A warning about the actual black-hole neighbor is not false and is rejected.
-  The engine also rejects impersonation, duplicate actions, extra fields,
-  remote writes, and all other action types. Boards are attributed and
-  append-only. Omission creates no board entry.
+- An oriented synchronous ring with 3–40 nodes, safe home v0, and exactly one
+  always-active black hole. Port 0 is clockwise; port 1 is counterclockwise.
+- Five agents, A1–A5, with at most one Byzantine agent. Displayed IDs start at
+  1; JSON and Rust IDs start at 0. Every agent initially occupies home.
+- Every agent follows its prescribed movements and waits. The black hole
+  destroys honest and Byzantine agents alike.
+- At an actual writing opportunity, the Byzantine agent either omits its write
+  or replaces its prescribed records with a false warning about its current
+  port-0 or port-1 neighbor. A true warning is not an allowed false message.
+- No forged identities, remote writes, erasure, false safety records, movement
+  deviations, or black-hole immunity. Waiting agents receive no artificial
+  writing opportunities.
+- A round reads/writes at the current node, then moves at most one edge per
+  agent. Arrival records appear in the following read/write phase, before
+  that agent's next departure. No extra movement round is inserted for writes.
+- The graph and trace are observer views. A visited-node mark or remote death
+  shown there does not become another agent's knowledge. Certificates travel
+  through local records or a physically returning carrier.
 
-## Search protocol
+## 1,2,2 — the repository's known-size construction
 
-This is a cautious-probe protocol designed for the restricted message model;
-it is **not an implementation of arbitrary-Byzantine CCP or the seven-agent
-gray-hole algorithm**.
+Source: [OPODIS.tex, known-size algorithms and Algorithms 1–3](https://github.com/drdebmath/byzBHS/blob/main/OPODIS.tex),
+with the corresponding construction in [algorithms.tex](https://github.com/drdebmath/byzBHS/blob/main/algorithms.tex).
+The viewer specializes it to the always-active black hole and message-only
+faults requested here; it does not simulate arbitrary gray-hole activation.
 
-The team selects an unexplored port, sends one scout out in one round, allows
-one round for its return, and checks its physical presence in the next round.
-The scheduler rotates scout IDs without consulting Byzantine membership.
-A return establishes safety; a missed return establishes danger because no
-agent can deviate from movement and no failure except the black hole destroys
-an agent. A missing message alone never establishes danger.
+| Stage | Movement | Agents waiting at home |
+|---|---|---|
+| Solo | A1 moves clockwise, one edge per round | A2–A5 |
+| Solo interruption | The waiting agents allow the full known n-round epoch deadline | A2–A5 |
+| P1 | A2 probes, A2 returns, then A2 and A3 jointly advance | A4–A5 |
+| P1 interruption | Its survivor returns along the explored clockwise arc toward home | A4–A5 |
+| P2, only if needed | A4 probes, A4 returns, then A4 and A5 jointly advance | Earlier surviving agents |
+| Identified | A certificate is physically carried home; survivors patrol the safe path | No search reserve needed |
 
-An unverified local warning prioritizes a cautious probe of that port.
-Otherwise the protocol prefers port 0. A warning contradicted by a physically
-visited safe node exposes its writer, whose later warnings are ignored.
-Honest evidence uses actual visits and timed return observations; it never
-uses the observer's black-hole location or Byzantine labels as evidence.
+In this specialization A1's first epoch necessarily encounters the active
+black hole. P1 starts in round n+1, not immediately when the observer sees A1
+die. Each ordinary pair step uses exactly three movement rounds:
 
-The entire surviving team traverses only physically certified safe edges and
-backtracks along its exploration stack. It explores both arcs from home,
-certifies both black-hole incident edges, and returns home. Exactly two scouts
-are lost; `k >= f + 3` therefore leaves an honest survivor. Both edge
-certificates are obtained locally by probing, even after the first one has
-identified the black-hole node to the observer. No arbitrary-Byzantine
-threshold bounds are claimed for this much narrower model.
+```text
+               leader    follower
+before probe      u         u
+outward round     v         u
+return round      u         u
+joint advance     v         v
+```
 
-## Choosing an adversarial run
+If the leader misses the two-round return deadline, its follower does **not**
+enter the candidate. It records the interruption and retreats. P2 remains at
+home until that stage returns without a usable certificate. If the returning
+Byzantine follower suppresses its report, the protocol still activates P2.
 
-- **Live control (default):** Play pauses before each Byzantine writing event.
-  Choose omission or an enabled false warning for each living Byzantine agent,
-  then select **Write & continue**. Ports leading to the real black hole are
-  disabled because such a warning would be true.
-- **Scheduled control:** Use an omission, port-0, port-1, or alternating
-  preset, or choose individual defaults. A default that would produce a true
-  warning falls back to omission.
-- **Event overrides:** Specify a writing-event number, agent ID, and action.
-  Event numbers in the UI start at 1 and count actual writing opportunities,
-  independently of movement rounds. Explicit illegal overrides stop for
-  correction; only defaults have an omission fallback. Overrides for agents
-  already destroyed or for events beyond completion remain unused.
-- **Replay / branch:** The slider, back button, and rewind button replay
-  computed rounds. Play follows recorded decisions while replaying. Choosing a
-  new live action, or editing an already executed event, replaces its later
-  execution; explicitly scheduled future overrides remain in the schedule.
-- **Export / import:** JSON includes configuration, policies, overrides, exact
-  per-round decisions, and the replay cursor. Import validates every recorded
-  transition through the Rust engine before replacing the current run. Format
-  `ring-bhs-run`, version `1`; events and agent IDs are zero-based in JSON.
-- Select a node to read its local whiteboard. The execution trace is an
-  omniscient observer log, including omissions and destruction. Hiding the
-  black-hole marker affects only the drawing, not the trace or legal choices.
+**Evidence is two distinct own interrupted trails.** A `missing(A2)` report
+written by A3 is never counted as a record written by A2, or as an extra
+independent trail. The viewer checks source-side probe departure/return
+records. Once a probe is interrupted, an earlier solo departure through the
+same candidate supplies its own ID as well: in the always-active,
+movement-conforming model, that solo traversal also ends at that candidate.
+No black-hole ground truth or Byzantine flag is used to select moves or count
+support. False warnings never contribute support.
 
-## Build and verify
+Omitting A1's trail or a Byzantine leader's own departure can force P2 to
+provide the second independent record. A suppressed home report can instead
+force P2 to read the already-existing two-ID certificate at the frontier,
+without sacrificing another leader. A local certificate does not immediately
+inform agents at home. The carrier must return and report there.
 
-The compiled Wasm and generated bindings are checked in so GitHub Pages can
-serve the site directly from `main` at `/`, without a CI build or service.
+With n known, identifying the hole determines its two incident edges. Once
+the certificate reaches home, survivors patrol the safe path, reversing at
+its endpoints. Play pauses after each full patrol period; Play or Step can
+continue indefinitely. This is not the former group-scout/DFS protocol.
+
+## Two forward, one back — all agents
+
+Every agent independently repeats the port sequence **0, 0, 1** from its own
+launch round. Agent Ai is released in round `1 + (i - 1) × launch_gap`.
+
+- Gap **0**: simultaneous starts.
+- Gap **1** (default): one-round staggering.
+- Gap **3**: one complete movement-cycle separation.
+- The configurable range is 0–12 rounds.
+
+For one walker, before interruption or certification:
+
+```text
+round since launch:  0  1  2  3  4  5  6
+clockwise depth:     0  1  2  1  2  3  2
+next movement:       F  F  B  F  F  B  F
+```
+
+Its records distinguish first-forward departure, second-forward departure,
+and completion of the backward return. A later agent can inspect overdue
+second-forward returns on the local whiteboard. Two distinct unresolved own
+records identify the clockwise candidate; only that reader learns the hole
+and switches to safe-path patrol. Byzantine warnings and omitted records do
+not acquire signatures or evidence they did not produce.
+
+**This is an all-agent movement experiment, not a complete implementation of
+the draft's unknown-size lockstep algorithm.** The earlier
+[lockstep description](https://github.com/drdebmath/byzBHS/blob/5968365/unknown_general.tex)
+uses triples, closed breaks, regrouping, and additional challenge rules. The
+[current draft](https://github.com/drdebmath/byzBHS/blob/main/unknown_general.tex)
+explicitly documents unresolved points in that construction. This viewer
+makes no claim of the draft's general 3f+4 bound.
+
+The all-agent pattern can destroy every agent, especially with simultaneous
+starts or a hole adjacent to home. Those runs terminate as **All agents lost**,
+not as a successful search. Changing the launch gap can change whether a
+later agent survives long enough to read two overdue backward obligations.
+
+## Adversarial schedules and replay
+
+- **Live mode:** Play pauses only when a living Byzantine agent has a
+  prescribed write. The panel shows its node, role, and records being
+  replaced. Choose omission, false port 0, or false port 1, then continue.
+- **Scheduled mode:** Per-agent defaults and event overrides select writes.
+  Defaults that would produce true warnings fall back to omission. Explicit
+  invalid overrides pause with an error instead of silently changing action.
+- Event numbers count actual writing opportunities. Movement-only waiting
+  rounds and patrol rounds do not create extra events.
+- Rewind and the timeline replay computed rounds. Choosing another action or
+  editing an executed event replaces its later continuation. Explicit future
+  overrides remain scheduled; unused ones do not execute.
+- Export/import uses `ring-bhs-run`, **version 2**, with the algorithm tag,
+  configuration, launch gap, policies, overrides, exact decisions, and cursor.
+  Import validates every recorded step through Rust before replacing the run.
+  Version-1 files from the previous group-scout algorithm are rejected rather
+  than being silently reinterpreted.
+- Replays are bounded to 4,000 rounds per file. Export and create a new run
+  for additional experiments. No browser storage or external service is used.
+
+## Build, test, and serve
+
+Compiled Wasm and its generated bindings are checked in for GitHub Pages,
+which publishes `main` from `/`. Original simulator files remain byte-for-byte
+unchanged under `legacy/`, with their own index, scripts, styles, and README.
 
 Prerequisites: Rust with `wasm32-unknown-unknown`, `wasm-bindgen-cli 0.2.100`,
-and Node.js 22+ for the tests. The CLI version must match the pinned Rust crate.
+and Node.js 22+ for tests. The CLI version matches the pinned Rust crate.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -98,30 +159,23 @@ npm run serve
 # Open http://127.0.0.1:8000/
 ```
 
-There are no npm packages to install. HTTP is required for WebAssembly/module
-loading; opening `index.html` using `file://` is unsupported.
+There are no npm packages to install. HTTP is required; `file://` is unsupported.
+Rebuild after changing Rust and before testing or publishing it.
 
-Native tests cover small-ring configurations, all black-hole positions,
-Byzantine identity rotations, the action restrictions, and physical safety.
-Node tests instantiate the **actual compiled Wasm**, verify deterministic
-replay, branching, import validation, defaults/overrides, and seeded larger
-runs. Rebuild before testing or publishing changes to Rust.
-
-## Layout
+Tests cover the n-round release deadline, leader-out/leader-back/pair-forward
+positions, inactive reserves, local certificate delivery, suppressed reports,
+independent IDs, continued patrol, the per-agent F/F/B sequence, simultaneous
+start failures, varied holes and gaps, real-Wasm replay/branching, and run-file
+validation. Native tests exhaust small-ring placements and all Byzantine roles.
 
 ```text
-index.html               Ring viewer
-assets/app.js            DOM, SVG rendering, playback controls
-assets/session.js        Rust engine adapter, schedules, replay, run files
-assets/style.css         Responsive interface styles
-assets/wasm/             Checked-in compiled Rust and generated bindings
-core/src/lib.rs          Ring model, legal actions, protocol, native tests
-scripts/build.sh         Reproducible Wasm build
-tests/                   Wasm integration and static asset tests
-legacy/index.html        Original simulator entry point
-legacy/js/               Original simulation modules (unchanged)
-legacy/css/              Original stylesheet (unchanged)
-legacy/README.md          Original simulator documentation
+index.html                 Algorithm controls and viewer
+assets/app.js              DOM, SVG, playback
+assets/session.js          Wasm adapter, adversarial schedules, replay
+assets/wasm/               Compiled Rust and generated bindings
+core/src/lib.rs            Both movement protocols and legal action validation
+scripts/build.sh           Wasm build
+legacy/index.html          Preserved original simulators
 ```
 
 Research / educational use, consistent with the original project.
