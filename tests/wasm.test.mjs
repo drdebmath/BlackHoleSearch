@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { initSync, Engine } from '../assets/wasm/ring_bhs.js?v=2';
+import { initSync, Engine } from '../assets/wasm/ring_bhs.js?v=3';
 import { Session } from '../assets/session.js';
 
 initSync({ module: await readFile(new URL('../assets/wasm/ring_bhs_bg.wasm', import.meta.url)) });

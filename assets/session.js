@@ -1,4 +1,4 @@
-import { Engine } from './wasm/ring_bhs.js?v=2';
+import { Engine } from './wasm/ring_bhs.js?v=3';
 
 export const ACTIONS = ['silence', 'false0', 'false1'];
 export const POLICIES = [...ACTIONS, 'alternate'];
@@ -7,8 +7,8 @@ export const key = (event, agent) => `${event}:${agent}`;
 
 function validPolicy(value) { if (!POLICIES.includes(value)) throw new Error('Unknown default action.'); return value; }
 function validateOverride(rule, config) {
-  if (!rule || !Number.isInteger(rule.event) || rule.event < 0 || rule.event >= 1000 || !config.byzantine.includes(rule.agent) || !ACTIONS.includes(rule.action)) {
-    throw new Error('Invalid override: choose an event from 1–1000, a Byzantine agent, and an allowed message action.');
+  if (!rule || !Number.isInteger(rule.event) || rule.event < 0 || rule.event >= 100000 || !config.byzantine.includes(rule.agent) || !ACTIONS.includes(rule.action)) {
+    throw new Error('Invalid override: choose an event from 1–100000, a Byzantine agent, and an allowed message action.');
   }
   return { event: rule.event, agent: rule.agent, action: rule.action };
 }
@@ -57,7 +57,7 @@ export class Session {
     return pending.allowed.includes(action) ? action : 'silence';
   }
   advance(decisions = null) {
-    if (this.cursor >= 4000) throw new Error('This replay has reached 4,000 rounds. Export it, then create a new run to continue experimenting.');
+    if (this.cursor >= 100000) throw new Error('This replay has reached 100,000 rounds. Export it, then create a new run to continue experimenting.');
     const historical = decisions === null && this.cursor < this.transitions.length;
     const batch = decisions ?? (historical ? this.transitions[this.cursor] : this.state.pending.map(p => ({ agent: p.agent, action: this.resolve(p) })));
     const next = JSON.parse(this.engine.step(JSON.stringify(batch)));
@@ -75,13 +75,20 @@ export class Session {
     if (!Number.isInteger(round) || round < 0 || round > this.transitions.length) throw new Error('Replay round is outside this run.');
     const candidate = new Engine(JSON.stringify(this.config));
     try {
-      for (let i = 0; i < round; i++) candidate.step(JSON.stringify(this.transitions[i]));
+      for (let i = 0; i < round; i++) candidate.apply(JSON.stringify(this.transitions[i]));
       const state = JSON.parse(candidate.snapshot());
       this.engine.free();
       this.engine = candidate;
       this.state = state;
       this.cursor = round;
     } catch (error) { candidate.free(); throw error; }
+  }
+  advanceTour(count) {
+    if (this.cursor !== this.transitions.length || this.cursor + count > 100000) throw new Error('Tour must append within the replay limit.');
+    const batch = JSON.parse(this.engine.autoplay(count));
+    this.transitions.push(...batch.transitions); this.frames.push(...batch.frames);
+    this.cursor += batch.transitions.length; this.state = batch.state;
+    return this.state;
   }
   export() {
     return {
@@ -91,7 +98,7 @@ export class Session {
     };
   }
   static import(data) {
-    if (!data || data.format !== 'ring-bhs-run' || data.version !== 2 || !['one_two_two', 'two_forward_one_back'].includes(data.protocol) || data.protocol !== data.config?.algorithm || !Array.isArray(data.transitions) || data.transitions.length > 4000 || !Array.isArray(data.overrides) || data.overrides.length > 4000 || !data.policies || typeof data.policies !== 'object' || Array.isArray(data.policies)) {
+    if (!data || data.format !== 'ring-bhs-run' || data.version !== 2 || !['one_two_two', 'two_forward_one_back', 'timed_scouts'].includes(data.protocol) || data.protocol !== data.config?.algorithm || !Array.isArray(data.transitions) || data.transitions.length > 100000 || !Array.isArray(data.overrides) || data.overrides.length > 100000 || !data.policies || typeof data.policies !== 'object' || Array.isArray(data.policies)) {
       throw new Error('Import requires an algorithm-tagged run (version 2). Old group-scout runs use a different algorithm and cannot be replayed here.');
     }
     const candidate = new Session(data.config);
@@ -104,7 +111,7 @@ export class Session {
         candidate.overrides.set(k, validated);
       }
       for (const batch of data.transitions) {
-        if (!Array.isArray(batch) || batch.length > 20) throw new Error('Invalid recorded writing event.');
+        if (!Array.isArray(batch) || batch.length > 26) throw new Error('Invalid recorded writing event.');
         candidate.advance(batch);
       }
       candidate.seek(data.cursor);

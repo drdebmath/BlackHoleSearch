@@ -6,14 +6,16 @@
 The simulation and action validation run in **Rust compiled to WebAssembly**.
 Plain HTML/JavaScript renders the ring, schedules adversarial writes, and
 replays the Rust transitions. No HTTP backend service or npm dependency is
-needed. Select either algorithm, then **Create new run**.
+needed. Select an algorithm, then **Create new run**.
 
 ## Shared model
 
 - An oriented synchronous ring with 3–40 nodes, safe home v0, and exactly one
   always-active black hole. Port 0 is clockwise; port 1 is counterclockwise.
-- Five agents, A1–A5, with at most one Byzantine agent. Displayed IDs start at
-  1; JSON and Rust IDs start at 0. Every agent initially occupies home.
+- Timed scouts: 2f + 2 agents, at most f Byzantine; the viewer supports f =
+  1–12. Its proof holds for every positive integer f. The two older modes
+  retain five agents and at most one fault. Display IDs start at 1; JSON and
+  Rust IDs start at 0. Every agent initially occupies home.
 - Every agent follows its prescribed movements and waits. The black hole
   destroys honest and Byzantine agents alike.
 - At an actual writing opportunity, the Byzantine agent either omits its write
@@ -28,6 +30,48 @@ needed. Select either algorithm, then **Create new run**.
 - The graph and trace are observer views. A visited-node mark or remote death
   shown there does not become another agent's knowledge. Certificates travel
   through local records or a physically returning carrier.
+
+## Timed scouts — known n, every f > 0 (default)
+
+Use **2f + 2 agents**: f + 1 scouts and f + 1 guards. For each clockwise
+depth d, scouts make sequential d-out/d-back trips, each with a final home
+receipt round. All other agents wait. After every scout slot, a separate
+assessment round reads the home board. A genuine `RETURN_OK(d)` proves the
+trip safe. No receipt after all slots identifies d as the black hole, since
+at least one of the scouts is honest. False neighbor warnings are never
+accepted as safety receipts. Guards then patrol the safe path forever.
+
+Exactly f + 1 scouts are lost, and at least one honest guard survives for
+**every legal adaptive adversary**. Identification takes
+`h[(f + 1)(h + 2) + 1]` rounds for a hole at depth h. A patrol period is
+`2(n − 2)` rounds. This is a simple sufficient construction, not an optimality
+claim. It uses the restricted faults and always-active hole specified here.
+
+Read [PROOF.md](PROOF.md) for the proof for arbitrary positive f, the precise
+model, costs, and the exact reduction used by the checker. The viewer's
+practical bounds (n ≤ 40, f ≤ 12) are separate from the mathematical theorem.
+
+**Verify & autoplay** starts a worker that checks every legal message branch
+for every hole and every scout-fault-count class. It merges non-receipt
+messages because no future protocol step reads them, and uses the proved
+scout-slot symmetry to cover all labeled fault placements. This is not a
+random sample and not a claim to display each exponential message history.
+The tour shows one varying-message representative per class, retaining all
+rounds for replay. The coverage counter and exported results distinguish
+completed checks from an interrupted run. Larger tours batch display frames.
+
+Use `?verify=1` on the viewer URL to start the verification tour immediately.
+Optional `n` and `f` parameters choose supported settings. For example:
+[Autoplay n=10, f=2](https://drdebmath.github.io/BlackHoleSearch/?verify=1&n=10&f=2).
+
+The compiled Wasm verifier can also be reproduced without a browser:
+
+```sh
+node scripts/verify.mjs 10 1
+```
+
+This saves every checked class to `verification/n10-f1.json`. No fixed result
+is substituted for the live viewer's actual checks.
 
 ## 1,2,2 — the repository's known-size construction
 
@@ -138,7 +182,7 @@ later agent survives long enough to read two overdue backward obligations.
   Import validates every recorded step through Rust before replacing the run.
   Version-1 files from the previous group-scout algorithm are rejected rather
   than being silently reinterpreted.
-- Replays are bounded to 4,000 rounds per file. Export and create a new run
+- Replays are bounded to 100,000 rounds per file. Export and create a new run
   for additional experiments. No browser storage or external service is used.
 
 ## Build, test, and serve
@@ -173,7 +217,12 @@ index.html                 Algorithm controls and viewer
 assets/app.js              DOM, SVG, playback
 assets/session.js          Wasm adapter, adversarial schedules, replay
 assets/wasm/               Compiled Rust and generated bindings
-core/src/lib.rs            Both movement protocols and legal action validation
+core/src/lib.rs            Shared engine, earlier protocols, action validation
+core/src/timed.rs          General-f timed scouts and exact message checker
+PROOF.md                   Correctness and adversary reduction proof
+assets/verify-worker.js     Background verifier
+assets/coverage.js          Exact combinatorial coverage counters
+scripts/verify.mjs          Reproduce verifier results with deployed Wasm
 scripts/build.sh           Wasm build
 legacy/index.html          Preserved original simulators
 ```

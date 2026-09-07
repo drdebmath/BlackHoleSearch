@@ -1,9 +1,10 @@
-//! Known-size 1,2,2 construction: OPODIS.tex §§3.1–3.2 and Algorithms 1–3.
-//! Specialization: one always-active black hole, at most one message-only
-//! Byzantine agent. No movement faults or gray-hole activation choices.
+//! Ring-only engines with one always-active hole and message-only faults.
+//! Timed scouts supports general f (proof in PROOF.md). Earlier 1,2,2 and
+//! F/F/B modes retain their five-agent, one-fault configurations.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use wasm_bindgen::prelude::*;
+mod timed;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -11,6 +12,7 @@ pub enum Algorithm {
     #[default]
     OneTwoTwo,
     TwoForwardOneBack,
+    TimedScouts,
 }
 fn default_gap() -> usize {
     1
@@ -26,6 +28,8 @@ pub struct Config {
     pub algorithm: Algorithm,
     #[serde(default = "default_gap")]
     pub launch_gap: usize,
+    #[serde(default = "default_gap")]
+    pub fault_bound: usize,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -49,7 +53,7 @@ pub struct Decision {
     pub agent: usize,
     pub action: Action,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Agent {
     pub id: usize,
     pub node: usize,
@@ -83,6 +87,8 @@ pub enum Operation {
     Retreat,
     Handoff,
     Patrol,
+    TimedProbe,
+    TimedAssess,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Message {
@@ -122,7 +128,7 @@ pub struct RecordedDecision {
     pub agent: usize,
     pub action: Action,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Motion {
     pub agent: usize,
     pub from: usize,
@@ -169,6 +175,9 @@ pub struct Simulation {
     probe_round: usize,
     returning: Vec<usize>,
     arrivals: Vec<Option<Arrival>>,
+    pub depth: usize,
+    pub scout: usize,
+    pub mission_tick: usize,
 }
 impl Simulation {
     pub fn new(config: Config) -> Result<Self, String> {
@@ -178,10 +187,20 @@ impl Simulation {
         if config.black_hole == 0 || config.black_hole >= config.nodes {
             return Err("Home v0 must be safe; choose another node for the black hole.".into());
         }
-        if config.agents != 5
-            || config.byzantine.len() > 1
-            || config.byzantine.iter().any(|&id| id >= 5)
+        let timed = config.algorithm == Algorithm::TimedScouts;
+        if timed
+            && (!(1..=12).contains(&config.fault_bound)
+                || config.agents != 2 * config.fault_bound + 2
+                || config.byzantine.len() > config.fault_bound)
         {
+            return Err("Timed scouts needs 2f+2 agents and at most f Byzantine agents. The viewer supports f=1–12; the proof holds for every positive f.".into());
+        }
+        if config.byzantine.iter().any(|&id| id >= config.agents)
+            || config.byzantine.iter().collect::<BTreeSet<_>>().len() != config.byzantine.len()
+        {
+            return Err("Byzantine IDs must be distinct members of the team.".into());
+        }
+        if !timed && (config.agents != 5 || config.byzantine.len() > 1 || config.fault_bound != 1) {
             return Err(
                 "The 1,2,2 algorithm uses exactly five agents and at most one Byzantine agent."
                     .into(),
@@ -200,14 +219,21 @@ impl Simulation {
             "P2 leader",
             "P2 follower",
         ];
-        let agents = (0..5)
+        let agent_count = config.agents;
+        let agents = (0..agent_count)
             .map(|id| Agent {
                 id,
                 node: 0,
                 byzantine: config.byzantine.contains(&id),
                 alive: true,
                 identified: false,
-                role: if ffb {
+                role: if timed {
+                    if id <= config.fault_bound {
+                        "Timed scout".into()
+                    } else {
+                        "Home guard → patroller".into()
+                    }
+                } else if ffb {
                     "F → F → B walker".into()
                 } else {
                     roles[id].into()
@@ -227,7 +253,9 @@ impl Simulation {
             agents,
             round: 0,
             event: 0,
-            operation: if ffb {
+            operation: if timed {
+                Operation::TimedProbe
+            } else if ffb {
                 Operation::TwoForwardOneBack
             } else {
                 Operation::Solo
@@ -244,9 +272,14 @@ impl Simulation {
             demo_complete: false,
             probe_round: 0,
             returning: vec![],
-            arrivals: vec![None; 5],
+            arrivals: vec![None; agent_count],
+            depth: 1,
+            scout: 0,
+            mission_tick: 0,
         };
-        if ffb {
+        if timed {
+            s.note("system", format!("Known n; fault bound f={}. {} scouts probe one at a time; {} guards stay home. Only a completed-trip receipt at home can establish safety. False warnings are ignored.", s.config.fault_bound, s.config.fault_bound+1, s.config.fault_bound+1));
+        } else if ffb {
             s.note("system", format!("Every agent repeats forward, forward, backward. Launch gap: {} round(s). This motion experiment can lose all agents; it has no unconditional search guarantee.", s.config.launch_gap));
         } else {
             s.note("system", "1,2,2: A1 explores alone; P1=(A2,A3) and P2=(A4,A5) wait at home. Ring size n is known.");
@@ -364,6 +397,9 @@ impl Simulation {
         ids.into_iter().collect()
     }
     fn writers(&self) -> Vec<Intent> {
+        if self.config.algorithm == Algorithm::TimedScouts {
+            return self.timed_writers();
+        }
         if self.config.algorithm == Algorithm::TwoForwardOneBack {
             return self.ffb_writers();
         }
@@ -465,7 +501,11 @@ impl Simulation {
                     }
                 }
             }
-            Operation::SoloWait | Operation::Patrol | Operation::TwoForwardOneBack => (),
+            Operation::SoloWait
+            | Operation::Patrol
+            | Operation::TwoForwardOneBack
+            | Operation::TimedProbe
+            | Operation::TimedAssess => (),
         }
         records
     }
@@ -501,6 +541,9 @@ impl Simulation {
             .collect()
     }
     pub fn next_moves(&self) -> Vec<Motion> {
+        if self.config.algorithm == Algorithm::TimedScouts {
+            return self.timed_next_moves();
+        }
         if self.config.algorithm == Algorithm::TwoForwardOneBack {
             return self.ffb_next_moves();
         }
@@ -679,6 +722,9 @@ impl Simulation {
         if self.config.algorithm == Algorithm::TwoForwardOneBack {
             return self.step_ffb(decisions);
         }
+        if self.config.algorithm == Algorithm::TimedScouts {
+            return self.step_timed(decisions);
+        }
         let records = self.writers();
         let has_records = !records.is_empty();
         let motions = self.next_moves();
@@ -795,7 +841,9 @@ impl Simulation {
                 }
             }
             Operation::Patrol => (),
-            Operation::TwoForwardOneBack => unreachable!(),
+            Operation::TwoForwardOneBack | Operation::TimedProbe | Operation::TimedAssess => {
+                unreachable!()
+            }
         }
         for motion in motions {
             let id = motion.agent;
@@ -1102,6 +1150,22 @@ impl Simulation {
                 self.pair().1 + 1
             )
         });
+        if self.config.algorithm == Algorithm::TimedScouts {
+            value["receipts"] = serde_json::json!(self.timed_receipts());
+            value["search_bound"] =
+                serde_json::json!(self.timed_search_bound(self.config.nodes - 1));
+            value["active_group"] = serde_json::json!(match self.operation {
+                Operation::Patrol => "Guards · safe-path patrol".to_string(),
+                Operation::TimedAssess => format!("Home checks v{}", self.depth),
+                _ => format!(
+                    "A{} · probe v{} · {}/{}",
+                    self.scout + 1,
+                    self.depth,
+                    self.mission_tick,
+                    2 * self.depth
+                ),
+            });
+        }
         if self.config.algorithm == Algorithm::TwoForwardOneBack {
             let all_lost = self.agents.iter().all(|a| !a.alive);
             let all_patrol = !all_lost
@@ -1162,12 +1226,46 @@ impl Engine {
         self.simulation.snapshot_json()
     }
     pub fn step(&mut self, decisions: &str) -> Result<String, JsValue> {
+        self.apply(decisions)?;
+        Ok(self.snapshot())
+    }
+    pub fn apply(&mut self, decisions: &str) -> Result<(), JsValue> {
         let decisions = serde_json::from_str(decisions)
             .map_err(|e| JsValue::from_str(&format!("Invalid decisions: {e}")))?;
         self.simulation
             .step(decisions)
-            .map_err(|e| JsValue::from_str(&e))?;
-        Ok(self.snapshot())
+            .map_err(|e| JsValue::from_str(&e))
+    }
+    /// Batched representative tour; all moves still execute in Rust. The full
+    /// decision history is returned so exported tours replay exactly.
+    pub fn autoplay(&mut self, rounds: usize) -> Result<String, JsValue> {
+        if self.simulation.config.algorithm != Algorithm::TimedScouts || rounds > 2000 {
+            return Err(JsValue::from_str(
+                "Tour batches require timed scouts and at most 2000 rounds.",
+            ));
+        }
+        let mut transitions = vec![];
+        let mut frames = vec![];
+        for _ in 0..rounds {
+            let s = &self.simulation;
+            if s.demo_complete {
+                break;
+            }
+            frames.push(serde_json::json!({"event": s.event, "phase": if s.operation == Operation::Patrol {"patrol"} else if s.writers().is_empty() {"wait"} else {"write"}}));
+            let ds: Vec<_> = s
+                .pending()
+                .iter()
+                .map(|p| Decision {
+                    agent: p.agent,
+                    action: p.allowed[(s.round + p.agent) % p.allowed.len()],
+                })
+                .collect();
+            transitions.push(ds.clone());
+            self.simulation
+                .step(ds)
+                .map_err(|e| JsValue::from_str(&e))?;
+        }
+        Ok(serde_json::json!({"state":serde_json::from_str::<serde_json::Value>(&self.snapshot()).unwrap(),"transitions":transitions,"frames":frames}).to_string())
     }
 }
 
@@ -1182,6 +1280,7 @@ mod tests {
             byzantine: vec![0],
             algorithm: Algorithm::OneTwoTwo,
             launch_gap: 1,
+            fault_bound: 1,
         }
     }
     fn advance(s: &mut Simulation, action: Action) {
@@ -1290,6 +1389,7 @@ mod tests {
                             agents: 5,
                             algorithm: Algorithm::OneTwoTwo,
                             launch_gap: 1,
+                            fault_bound: 1,
                             byzantine: if fault == 5 { vec![] } else { vec![fault] },
                         })
                         .unwrap();

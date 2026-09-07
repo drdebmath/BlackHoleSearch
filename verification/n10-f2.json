@@ -1,0 +1,744 @@
+{
+  "format": "ring-bhs-verification",
+  "version": 1,
+  "algorithm": "timed_scouts",
+  "nodes": 10,
+  "fault_bound": 2,
+  "complete": true,
+  "classes_expected": 27,
+  "placement_count": "22",
+  "execution_count": "5166979645404406134306224872798824226028495924233932117068670829062178495282083",
+  "proof": "../PROOF.md",
+  "reduction": "all message branches modulo non-return records; scout-slot symmetry; guards never write",
+  "results": [
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 1,
+      "faulty_scouts": 0,
+      "config": {
+        "nodes": 10,
+        "black_hole": 1,
+        "agents": 6,
+        "byzantine": [
+          3,
+          4
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 42,
+      "branches": 42,
+      "decision_points": 0,
+      "binary_choices": 0,
+      "ternary_choices": 0,
+      "honest_survivors": 1,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 1,
+      "faulty_scouts": 1,
+      "config": {
+        "nodes": 10,
+        "black_hole": 1,
+        "agents": 6,
+        "byzantine": [
+          0,
+          3
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 42,
+      "branches": 43,
+      "decision_points": 1,
+      "binary_choices": 1,
+      "ternary_choices": 0,
+      "honest_survivors": 2,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 1,
+      "faulty_scouts": 2,
+      "config": {
+        "nodes": 10,
+        "black_hole": 1,
+        "agents": 6,
+        "byzantine": [
+          0,
+          1
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 42,
+      "branches": 44,
+      "decision_points": 2,
+      "binary_choices": 2,
+      "ternary_choices": 0,
+      "honest_survivors": 3,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 2,
+      "faulty_scouts": 0,
+      "config": {
+        "nodes": 10,
+        "black_hole": 2,
+        "agents": 6,
+        "byzantine": [
+          3,
+          4
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 58,
+      "branches": 58,
+      "decision_points": 0,
+      "binary_choices": 0,
+      "ternary_choices": 0,
+      "honest_survivors": 1,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 2,
+      "faulty_scouts": 1,
+      "config": {
+        "nodes": 10,
+        "black_hole": 2,
+        "agents": 6,
+        "byzantine": [
+          0,
+          3
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 58,
+      "branches": 66,
+      "decision_points": 5,
+      "binary_choices": 2,
+      "ternary_choices": 3,
+      "honest_survivors": 2,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 2,
+      "faulty_scouts": 2,
+      "config": {
+        "nodes": 10,
+        "black_hole": 2,
+        "agents": 6,
+        "byzantine": [
+          0,
+          1
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 58,
+      "branches": 74,
+      "decision_points": 10,
+      "binary_choices": 4,
+      "ternary_choices": 6,
+      "honest_survivors": 3,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 3,
+      "faulty_scouts": 0,
+      "config": {
+        "nodes": 10,
+        "black_hole": 3,
+        "agents": 6,
+        "byzantine": [
+          3,
+          4
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 80,
+      "branches": 80,
+      "decision_points": 0,
+      "binary_choices": 0,
+      "ternary_choices": 0,
+      "honest_survivors": 1,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 3,
+      "faulty_scouts": 1,
+      "config": {
+        "nodes": 10,
+        "black_hole": 3,
+        "agents": 6,
+        "byzantine": [
+          0,
+          3
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 80,
+      "branches": 100,
+      "decision_points": 11,
+      "binary_choices": 2,
+      "ternary_choices": 9,
+      "honest_survivors": 2,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 3,
+      "faulty_scouts": 2,
+      "config": {
+        "nodes": 10,
+        "black_hole": 3,
+        "agents": 6,
+        "byzantine": [
+          0,
+          1
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 80,
+      "branches": 120,
+      "decision_points": 22,
+      "binary_choices": 4,
+      "ternary_choices": 18,
+      "honest_survivors": 3,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 4,
+      "faulty_scouts": 0,
+      "config": {
+        "nodes": 10,
+        "black_hole": 4,
+        "agents": 6,
+        "byzantine": [
+          3,
+          4
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 108,
+      "branches": 108,
+      "decision_points": 0,
+      "binary_choices": 0,
+      "ternary_choices": 0,
+      "honest_survivors": 1,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 4,
+      "faulty_scouts": 1,
+      "config": {
+        "nodes": 10,
+        "black_hole": 4,
+        "agents": 6,
+        "byzantine": [
+          0,
+          3
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 108,
+      "branches": 144,
+      "decision_points": 19,
+      "binary_choices": 2,
+      "ternary_choices": 17,
+      "honest_survivors": 2,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 4,
+      "faulty_scouts": 2,
+      "config": {
+        "nodes": 10,
+        "black_hole": 4,
+        "agents": 6,
+        "byzantine": [
+          0,
+          1
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 108,
+      "branches": 180,
+      "decision_points": 38,
+      "binary_choices": 4,
+      "ternary_choices": 34,
+      "honest_survivors": 3,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 5,
+      "faulty_scouts": 0,
+      "config": {
+        "nodes": 10,
+        "black_hole": 5,
+        "agents": 6,
+        "byzantine": [
+          3,
+          4
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 142,
+      "branches": 142,
+      "decision_points": 0,
+      "binary_choices": 0,
+      "ternary_choices": 0,
+      "honest_survivors": 1,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 5,
+      "faulty_scouts": 1,
+      "config": {
+        "nodes": 10,
+        "black_hole": 5,
+        "agents": 6,
+        "byzantine": [
+          0,
+          3
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 142,
+      "branches": 198,
+      "decision_points": 29,
+      "binary_choices": 2,
+      "ternary_choices": 27,
+      "honest_survivors": 2,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 5,
+      "faulty_scouts": 2,
+      "config": {
+        "nodes": 10,
+        "black_hole": 5,
+        "agents": 6,
+        "byzantine": [
+          0,
+          1
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 142,
+      "branches": 254,
+      "decision_points": 58,
+      "binary_choices": 4,
+      "ternary_choices": 54,
+      "honest_survivors": 3,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 6,
+      "faulty_scouts": 0,
+      "config": {
+        "nodes": 10,
+        "black_hole": 6,
+        "agents": 6,
+        "byzantine": [
+          3,
+          4
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 182,
+      "branches": 182,
+      "decision_points": 0,
+      "binary_choices": 0,
+      "ternary_choices": 0,
+      "honest_survivors": 1,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 6,
+      "faulty_scouts": 1,
+      "config": {
+        "nodes": 10,
+        "black_hole": 6,
+        "agents": 6,
+        "byzantine": [
+          0,
+          3
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 182,
+      "branches": 262,
+      "decision_points": 41,
+      "binary_choices": 2,
+      "ternary_choices": 39,
+      "honest_survivors": 2,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 6,
+      "faulty_scouts": 2,
+      "config": {
+        "nodes": 10,
+        "black_hole": 6,
+        "agents": 6,
+        "byzantine": [
+          0,
+          1
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 182,
+      "branches": 342,
+      "decision_points": 82,
+      "binary_choices": 4,
+      "ternary_choices": 78,
+      "honest_survivors": 3,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 7,
+      "faulty_scouts": 0,
+      "config": {
+        "nodes": 10,
+        "black_hole": 7,
+        "agents": 6,
+        "byzantine": [
+          3,
+          4
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 228,
+      "branches": 228,
+      "decision_points": 0,
+      "binary_choices": 0,
+      "ternary_choices": 0,
+      "honest_survivors": 1,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 7,
+      "faulty_scouts": 1,
+      "config": {
+        "nodes": 10,
+        "black_hole": 7,
+        "agents": 6,
+        "byzantine": [
+          0,
+          3
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 228,
+      "branches": 336,
+      "decision_points": 55,
+      "binary_choices": 2,
+      "ternary_choices": 53,
+      "honest_survivors": 2,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 7,
+      "faulty_scouts": 2,
+      "config": {
+        "nodes": 10,
+        "black_hole": 7,
+        "agents": 6,
+        "byzantine": [
+          0,
+          1
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 228,
+      "branches": 444,
+      "decision_points": 110,
+      "binary_choices": 4,
+      "ternary_choices": 106,
+      "honest_survivors": 3,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 8,
+      "faulty_scouts": 0,
+      "config": {
+        "nodes": 10,
+        "black_hole": 8,
+        "agents": 6,
+        "byzantine": [
+          3,
+          4
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 280,
+      "branches": 280,
+      "decision_points": 0,
+      "binary_choices": 0,
+      "ternary_choices": 0,
+      "honest_survivors": 1,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 8,
+      "faulty_scouts": 1,
+      "config": {
+        "nodes": 10,
+        "black_hole": 8,
+        "agents": 6,
+        "byzantine": [
+          0,
+          3
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 280,
+      "branches": 420,
+      "decision_points": 71,
+      "binary_choices": 2,
+      "ternary_choices": 69,
+      "honest_survivors": 2,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 8,
+      "faulty_scouts": 2,
+      "config": {
+        "nodes": 10,
+        "black_hole": 8,
+        "agents": 6,
+        "byzantine": [
+          0,
+          1
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 280,
+      "branches": 560,
+      "decision_points": 142,
+      "binary_choices": 4,
+      "ternary_choices": 138,
+      "honest_survivors": 3,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 9,
+      "faulty_scouts": 0,
+      "config": {
+        "nodes": 10,
+        "black_hole": 9,
+        "agents": 6,
+        "byzantine": [
+          3,
+          4
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 338,
+      "branches": 338,
+      "decision_points": 0,
+      "binary_choices": 0,
+      "ternary_choices": 0,
+      "honest_survivors": 1,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 9,
+      "faulty_scouts": 1,
+      "config": {
+        "nodes": 10,
+        "black_hole": 9,
+        "agents": 6,
+        "byzantine": [
+          0,
+          3
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 338,
+      "branches": 497,
+      "decision_points": 89,
+      "binary_choices": 19,
+      "ternary_choices": 70,
+      "honest_survivors": 2,
+      "losses": 3,
+      "error": null
+    },
+    {
+      "nodes": 10,
+      "fault_bound": 2,
+      "black_hole": 9,
+      "faulty_scouts": 2,
+      "config": {
+        "nodes": 10,
+        "black_hole": 9,
+        "agents": 6,
+        "byzantine": [
+          0,
+          1
+        ],
+        "algorithm": "timed_scouts",
+        "launch_gap": 1,
+        "fault_bound": 2
+      },
+      "passed": true,
+      "rounds": 338,
+      "branches": 656,
+      "decision_points": 178,
+      "binary_choices": 38,
+      "ternary_choices": 140,
+      "honest_survivors": 3,
+      "losses": 3,
+      "error": null
+    }
+  ]
+}
