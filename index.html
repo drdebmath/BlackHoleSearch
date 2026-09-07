@@ -1,297 +1,64 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Black Hole Search — Byzantine Agents Simulator</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
-<script>
-if (localStorage.getItem('theme') === 'light') document.documentElement.classList.add('light');
-</script>
-<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Rajdhani:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/styles.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A ring-only black hole search laboratory with a Rust/WebAssembly engine and reproducible Byzantine message schedules.">
+  <meta name="theme-color" content="#0c121d">
+  <title>Ring Lab · Black Hole Search</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script type="module" src="assets/app.js"></script>
 </head>
 <body>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-symbol" aria-hidden="true">◉</span><span>RING LAB<small>BLACK HOLE SEARCH</small></span></a>
+    <nav aria-label="Main navigation"><a href="#model">Model & protocol</a><a href="legacy/">Original simulators ↗</a><span id="engine-status" class="engine-status">Loading engine…</span></nav>
+  </header>
+  <main>
+    <div class="workspace-heading"><div><p class="eyebrow">EXPERIMENT / ORIENTED RING</p><h1>Choose the lie. Trace the search.</h1></div><p>Port 0 is clockwise. Port 1 is counterclockwise.<br>Only messages can deviate from the protocol.</p></div>
+    <div id="error" class="error" role="alert" hidden></div>
+    <noscript><p class="error">Enable JavaScript and WebAssembly to run this simulator.</p></noscript>
+    <div class="workspace">
+      <aside class="panel setup-panel">
+        <div class="panel-heading"><span class="section-number">01</span><h2>Ring & team</h2></div>
+        <form id="setup">
+          <div class="input-pair"><label>Ring nodes<input id="nodes" name="nodes" type="number" min="3" max="40" value="10" required></label><label>Black hole<select id="black-hole" name="black-hole" aria-label="Black hole node"></select></label></div>
+          <label>Team size <span class="hint">3–20 agents</span><input id="agent-count" name="agent-count" type="number" min="3" max="20" value="5" required></label>
+          <fieldset><legend>Byzantine agents <span id="fault-count" class="hint">f = 1</span></legend><div id="identity-picker" class="identity-picker"></div><p class="help">Select IDs. All agents start at v0. Keep at least three honest agents for this protocol.</p></fieldset>
+          <button type="submit" class="primary full" id="build" disabled>Create new run</button>
+          <p id="dirty" class="help" hidden>Configuration changed. Create a new run to apply it.</p>
+        </form>
+        <div class="divider"></div>
+        <div class="panel-heading"><span class="section-number">02</span><h2>Adversarial run</h2></div>
+        <label>Control mode<select id="control-mode"><option value="interactive">Pause at each writing opportunity</option><option value="automatic">Apply the action schedule</option></select></label>
+        <label>Preset<select id="preset"><option value="silence">Always omit writes</option><option value="false0">False port 0 warnings</option><option value="false1">False port 1 warnings</option><option value="alternate">Alternate port 0 / port 1</option><option value="custom">Per-agent defaults</option></select></label>
+        <div id="agent-policies" class="agent-policies"></div>
+        <p class="help">Defaults apply unless an event has an override. If a chosen port really leads to the black hole, that default becomes silence.</p>
+        <div class="file-actions"><button id="export" disabled>Export run</button><label class="file-button">Import run<input id="import" type="file" accept=".json,application/json"></label></div>
+      </aside>
 
-<header>
-  <div>
-    <div class="logo">⬛ BHS SIMULATOR</div>
-    <div class="subtitle">BLACK HOLE SEARCH · BYZANTINE FAULT TOLERANCE</div>
-  </div>
-  <div class="badges">
-    <span class="badge badge-byz">BYZANTINE AGENTS</span>
-    <span class="badge badge-bh">BLACK HOLE</span>
-    <span class="badge badge-safe">ICDCS 2025</span>
-  </div>
-  <div class="sim-switcher">
-    <label>
-      SELECT SIMULATION
-      <select id="sim2Select" onchange="switchSimulation(this.value)">
-        <option value="sim1">Classical Black Hole Search</option>
-        <option value="sim2">Byzantine BBH Home Exploration</option>
-      </select>
-    </label>
-    <div class="sim-indicator" id="simIndicator">Active: Classical Black Hole Search</div>
-  </div>
-  <button class="panel-toggle" id="panelToggle" type="button" aria-controls="simControls simStatus" aria-expanded="true" title="Hide panels">
-    <span class="panel-toggle-icon" aria-hidden="true"><span></span><span></span><span></span></span>
-    <span class="panel-toggle-label">HIDE PANELS</span>
-  </button>
-  <button class="theme-toggle" id="themeToggle" type="button">LIGHT MODE</button>
-</header>
-
-<div id="sim1-container">
-  <div class="main">
-
-  <!-- LEFT PANEL -->
-  <div class="left-panel" id="simControls">
-    <div class="section-title">// GRAPH CONFIG</div>
-    <div class="controls">
-
-      <label>
-        GRAPH TOPOLOGY
-        <select id="topoSelect">
-          <option value="random">Random Connected Graph</option>
-          <option value="ring">Ring</option>
-          <option value="complete">Complete Graph</option>
-          <option value="grid">Grid</option>
-          <option value="tree">Balanced Tree</option>
-          <option value="star">Star</option>
-        </select>
-      </label>
-
-      <label>
-        NODES — <span class="val-display" id="nVal">8</span>
-        <input type="range" id="nNodes" min="4" max="16" value="8">
-      </label>
-
-      <label>
-        BYZANTINE AGENTS (f) — <span class="val-display" id="fVal">1</span>
-        <input type="range" id="fFault" min="0" max="5" value="1">
-      </label>
-
-      <label>
-        BYZANTINE DECEPTION — <span class="val-display" id="byzDeceptionVal">50%</span>
-        <input type="range" id="byzDeception" min="0" max="100" step="5" value="50">
-      </label>
-
-      <label>
-        COMMUNICATION MODEL
-        <select id="commModel">
-          <option value="whiteboard">Whiteboard</option>
-          <option value="local">Local (Face-to-Face)</option>
-        </select>
-      </label>
-
-      <label>
-        TOPOLOGY KNOWLEDGE
-        <select id="topoKnow">
-          <option value="known">Known Map (DFS)</option>
-          <option value="unknown">Unknown Map (Explore)</option>
-        </select>
-      </label>
-
-      <div class="formula-box" id="formulaBox">
-        — configure above —
-      </div>
-
-      <div class="ccp-rules" aria-label="CCP rules">
-        <div class="ccp-title">CCP RULES</div>
-        <div class="ccp-row"><span>Faulty agents</span><b>up to f Byzantine</b></div>
-        <div class="ccp-row"><span>Probe cap</span><b>2f + 1 agents</b></div>
-        <div class="ccp-row"><span>Safe port</span><b>f + 1 returns</b></div>
-        <div class="ccp-row"><span>Danger port</span><b>f + 1 missing</b></div>
-        <div class="ccp-row"><span>Pathing</span><b>DFS by port</b></div>
-      </div>
-
-      <div class="sep"></div>
-
-      <label>
-        SIMULATION SPEED
-        <select id="speedSel">
-          <option value="800">Slow</option>
-          <option value="400" selected>Normal</option>
-          <option value="150">Fast</option>
-          <option value="40">Turbo</option>
-        </select>
-      </label>
-
-      <div class="btn-row">
-        <button class="btn btn-primary" id="buildBtn">BUILD GRAPH</button>
-        <button class="btn btn-warn"    id="resetBtn">RESET</button>
-      </div>
-      <button class="btn btn-primary" id="runBtn" disabled>▶ RUN SIMULATION</button>
-      <button class="btn btn-danger"  id="stepBtn" disabled>STEP →</button>
-
-    </div>
-
-    <div class="legend">
-      <div class="legend-item"><div class="dot dot-good"></div>GOOD AGENT</div>
-      <div class="legend-item"><div class="dot dot-byz"></div>BYZANTINE</div>
-      <div class="legend-item"><div class="dot dot-identified"></div>IDENTIFIED BYZ</div>
-      <div class="legend-item"><div class="dot dot-bh"></div>BLACK HOLE</div>
-      <div class="legend-item"><div class="dot dot-safe"></div>SAFE NODE</div>
-      <div class="legend-item"><div class="dot dot-home"></div>HOMEBASE</div>
-      <div class="legend-item"><div class="dot dot-unexplored"></div>UNEXPLORED</div>
-    </div>
-  </div>
-
-  <!-- GRAPH -->
-  <div class="graph-area">
-    <div id="cy"></div>
-    <div id="agentLayer" aria-hidden="true"></div>
-    <div id="overlay">
-      <div class="ov-title" id="ovTitle">—</div>
-      <div class="ov-sub" id="ovSub">—</div>
-      <button class="btn btn-primary" id="overlayCloseBtn" style="pointer-events:auto;width:180px;margin-top:8px">CLOSE</button>
-    </div>
-    <div id="tooltip"></div>
-  </div>
-
-  <!-- RIGHT PANEL -->
-  <div class="right-panel" id="simStatus">
-    <div class="stats-grid">
-      <div class="stat-cell">
-        <div class="stat-label">ROUND</div>
-        <div class="stat-val sv-cyan" id="sRound">0</div>
-      </div>
-      <div class="stat-cell">
-        <div class="stat-label">AGENTS ALIVE</div>
-        <div class="stat-val sv-green" id="sAlive">—</div>
-      </div>
-      <div class="stat-cell">
-        <div class="stat-label">LOST IN BH</div>
-        <div class="stat-val sv-red" id="sLost">0</div>
-      </div>
-      <div class="stat-cell">
-        <div class="stat-label">BYZ FOUND</div>
-        <div class="stat-val sv-purple" id="sByzFound">0</div>
-      </div>
-      <div class="stat-cell">
-        <div class="stat-label">EDGES SAFE</div>
-        <div class="stat-val sv-green" id="sEdgeSafe">0</div>
-      </div>
-      <div class="stat-cell">
-        <div class="stat-label">EDGES DANGER</div>
-        <div class="stat-val sv-red" id="sEdgeDanger">0</div>
-      </div>
-    </div>
-
-    <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
-
-    <div class="tab-bar">
-      <div class="tab active" data-tab="log">EVENT LOG</div>
-      <div class="tab" data-tab="edges">EDGE STATUS</div>
-      <div class="tab" data-tab="agents">AGENTS</div>
-    </div>
-
-    <div class="tab-content active" id="tab-log">
-      <div id="log"></div>
-    </div>
-
-    <div class="tab-content" id="tab-edges">
-      <div class="edge-table" id="edgeTable"></div>
-    </div>
-
-    <div class="tab-content" id="tab-agents">
-      <div class="agent-section" style="max-height:none;flex:1;">
-        <div class="agent-list" id="agentList"></div>
-      </div>
-    </div>
-
-  </div>
-</div>
-</div>
-
-<div id="sim2-container">
-  <div class="sim2-main">
-    <div class="sim2-controls">
-      <div class="section-title">// BYZANTINE BBH SIMULATION</div>
-      <div class="controls">
-        <label>
-          PATH SIZE
-          <input id="sim2PathSize" type="range" min="6" max="10" value="7">
-          <span class="val-display" id="sim2PathSizeVal">7</span>
-        </label>
-        <label>
-          GRAPH TOPOLOGY
-          <select id="sim2TopoSelect">
-            <option value="random">Random Connected Graph</option>
-            <option value="ring">Ring</option>
-            <option value="complete">Complete Graph</option>
-            <option value="grid">Grid</option>
-            <option value="tree">Balanced Tree</option>
-            <option value="star">Star</option>
-          </select>
-        </label>
-        <label>
-          ADVERSARY MODE
-          <select id="sim2AdversaryMode">
-            <option value="random">Random activate</option>
-            <option value="always">Always destroy</option>
-            <option value="never">Never destroy</option>
-          </select>
-        </label>
-        <label>
-          SIMULATION SPEED
-          <select id="sim2SpeedSel">
-            <option value="1000">Slow</option>
-            <option value="600" selected>Normal</option>
-            <option value="250">Fast</option>
-          </select>
-        </label>
-        <div class="btn-row">
-          <button class="btn btn-primary" id="sim2BuildBtn">BUILD</button>
-          <button class="btn btn-warn" id="sim2ResetBtn">RESET</button>
+      <section class="center-column" aria-label="Simulation viewer">
+        <div class="panel ring-panel">
+          <div class="ring-toolbar"><span id="run-label">10 NODES · 5 AGENTS · f = 1</span><label class="check-label"><input id="show-truth" type="checkbox" checked>Show black hole</label></div>
+          <div class="ring-stage"><svg id="ring" viewBox="0 0 700 570" role="img" aria-label="Ring graph with nodes, agent positions, and classified edges"></svg><div class="ring-center"><span id="phase-label" class="eyebrow">READY TO EXPLORE</span><strong id="round-number">00</strong><span class="round-caption">ROUND</span><span id="ring-status">Team at home</span></div></div>
+          <div class="legend"><span><i class="dot safe"></i>Verified safe</span><span><i class="dot unknown"></i>Unexplored</span><span><i class="dot danger"></i>Dangerous edge</span><span><i class="dot byz"></i>Byzantine agent</span></div>
+          <div class="transport"><button id="back" aria-label="Previous round" disabled>←</button><button id="play" class="primary" disabled>▶ Play</button><button id="step" disabled>Step →</button><button id="restart" aria-label="Rewind to round zero" disabled>↺</button><label class="speed-label">Speed<select id="speed"><option value="1000">1×</option><option value="400" selected>2×</option><option value="100">5×</option></select></label></div>
+          <div class="timeline"><input id="timeline" type="range" min="0" max="0" value="0" aria-label="Replay round" disabled><span id="timeline-label">0 / 0</span></div>
         </div>
-        <button class="btn btn-primary" id="sim2RunBtn">▶ RUN SIMULATION</button>
-        <button class="btn btn-danger" id="sim2StepBtn">STEP →</button>
-      </div>
+        <div class="metrics"><div><span>Safe nodes visited</span><strong id="safe-count">1 / 9</strong></div><div><span>Agents surviving</span><strong id="alive-count">5 / 5</strong></div><div><span>Black-hole losses</span><strong id="loss-count">0</strong></div><div><span>Dangerous edges</span><strong id="danger-count">0 / 2</strong></div></div>
+        <section class="panel schedule-panel"><div class="panel-heading"><span class="section-number">03</span><h2>Action schedule</h2><span class="hint">Writing events, not guessed rounds</span></div><form id="add-rule" class="rule-form"><label>Event<input id="rule-event" type="number" min="1" max="200" value="1" required></label><label>Agent<select id="rule-agent"></select></label><label>Action<select id="rule-action"><option value="silence">Omit write</option><option value="false0">False port 0</option><option value="false1">False port 1</option></select></label><button id="save-rule" type="submit">Set override</button></form><div id="schedule-list" class="schedule-list"><p class="empty">No overrides. Choose actions live, or add an event above.</p></div></section>
+      </section>
+
+      <aside class="right-column">
+        <section class="panel decision-panel"><div class="panel-heading"><span class="live-dot"></span><h2 id="decision-heading">Next action</h2></div><div id="decision-context" class="decision-context">The Rust engine is loading.</div><div id="decision-choices"></div><button id="commit" class="primary full" disabled>Write & continue →</button><p class="help" id="branch-note">Rewind to any round to choose another continuation.</p></section>
+        <section class="panel inspector"><div class="panel-heading"><h2>Local whiteboard</h2><span id="selected-node" class="node-badge">v0</span></div><p class="help">Select a ring node to inspect its attributed messages. Silence leaves no record.</p><div id="whiteboard" class="whiteboard"><p class="empty">No messages at this node yet.</p></div></section>
+        <section class="panel roster-panel"><div class="panel-heading"><h2>Agent positions</h2></div><div id="roster" class="roster"></div></section>
+      </aside>
     </div>
 
-    <div class="sim2-viewport">
-      <div class="sim2-status-panel">
-        <div class="sim2-stats-grid">
-          <div><div class="stat-label">ROUND</div><div class="stat-val sv-cyan" id="sim2Round">0</div></div>
-          <div><div class="stat-label">ALIVE</div><div class="stat-val sv-green" id="sim2Alive">6</div></div>
-          <div><div class="stat-label">EXPLORERS</div><div class="stat-val sv-purple" id="sim2Explorers">4</div></div>
-          <div><div class="stat-label">WAITERS</div><div class="stat-val sv-yellow" id="sim2Waiters">2</div></div>
-          <div><div class="stat-label">DEAD</div><div class="stat-val sv-red" id="sim2Dead">0</div></div>
-          <div><div class="stat-label">BOUNDARY</div><div class="stat-val sv-green" id="sim2Boundary">unknown</div></div>
-          <div><div class="stat-label">BYZ FOUND</div><div class="stat-val sv-purple" id="sim2ByzFound">0</div></div>
-          <div><div class="stat-label">EDGES DANGER</div><div class="stat-val sv-red" id="sim2EdgeDanger">0</div></div>
-        </div>
-        <div class="sim2-phase">Phase: <span id="sim2Phase">Explorer formation</span></div>
-      </div>
-      <div class="sim2-graph-area">
-        <div id="cy2"></div>
-        <div id="agentLayer2" aria-hidden="true"></div>
-        <div id="tooltip2" class="sim2-tooltip"></div>
-      </div>
-      <div class="sim2-log-panel">
-        <div class="section-title">// EVENT LOG</div>
-        <div id="sim2Log" class="sim2-log"></div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<script type="module" src="js/main.js"></script>
-<script type="module" src="js/sim2-main.js"></script>
-<script>
-const themeToggle = document.getElementById('themeToggle');
-function syncThemeToggle() {
-  const light = document.documentElement.classList.contains('light');
-  themeToggle.textContent = light ? 'DARK MODE' : 'LIGHT MODE';
-  themeToggle.setAttribute('aria-label', light ? 'Switch to dark mode' : 'Switch to light mode');
-}
-themeToggle.onclick = () => {
-  document.documentElement.classList.toggle('light');
-  localStorage.setItem('theme', document.documentElement.classList.contains('light') ? 'light' : 'dark');
-  syncThemeToggle();
-};
-syncThemeToggle();
-</script>
-<footer class="footer-credit">Developed by Vansh Gupta v5.5</footer>
+    <section class="panel event-panel"><div class="panel-heading"><h2>Execution trace</h2><span class="hint">Observer view · includes omissions and destruction</span></div><div id="event-log" class="event-log" role="log" aria-label="Execution trace"></div></section>
+    <details id="model" class="panel model"><summary>Model & protocol assumptions</summary><div class="model-grid"><div><h3>A deliberately restricted adversary</h3><p>An oriented synchronous ring, one always-active black hole, and a safe home v0. Port 0 leads to (v + 1) mod n; port 1 to (v − 1) mod n. All agents, including Byzantine agents, are destroyed on entry to the black hole.</p><p>Byzantine agents follow every movement and waiting instruction. At each writing opportunity they may only omit their own write or append an attributed false claim that their current port-0 or port-1 neighbor is the black hole. They cannot forge identities, erase records, write remotely, or send false safety reports.</p></div><div><h3>How this search works</h3><p>The team explores using a single scout, a fixed outward round and return round, then an observation round. A physical return verifies safety. Missing that deadline identifies danger because motion cannot deviate. The team only traverses verified safe edges, and backtracks to explore both sides of home.</p><p>Unverified warnings prioritize an independent cautious probe. Warnings contradicted by a visited safe node expose their author. An omission alone is never proof of danger. Two scouts are lost while certifying both incident edges; f + 3 agents ensure an honest survivor. This is a protocol for this restricted model, not the arbitrary-Byzantine CCP or seven-agent gray-hole algorithm.</p></div><div><h3>Reproduce an adversarial run</h3><p>In live mode, play pauses before each Byzantine writing event. Select a legal action for each living Byzantine agent. In scheduled mode, event overrides take precedence over per-agent defaults. An illegal explicit override stops the run for correction; it is never silently substituted.</p><p>The timeline replays computed rounds. Continuing from an earlier round replaces the later execution. Export stores configuration, defaults, overrides, and the exact committed decisions; import validates and replays them through Rust. Hiding the black-hole marker changes only the drawing. The search never receives that marker as evidence.</p></div></div></details>
+  </main>
+  <footer><span>RING LAB / RESTRICTED BYZANTINE MESSAGES</span><span>Rust → WebAssembly · runs entirely in your browser</span><a href="legacy/">Open original simulators ↗</a></footer>
 </body>
 </html>

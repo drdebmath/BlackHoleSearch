@@ -1,0 +1,10 @@
+{
+  "name": "ring-black-hole-search",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "sh scripts/build.sh",
+    "test": "cargo test --workspace && node --test tests/*.test.mjs",
+    "serve": "python3 -m http.server 8000 --bind 127.0.0.1"
+  }
+}
