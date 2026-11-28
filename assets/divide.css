@@ -1,0 +1,13 @@
+/* Divide viewer additions; base tokens come from style.css. */
+.step-buttons{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px}
+.dot.probing{background:var(--blue)}.dot.area-r{background:#d6a1ff}.dot.area-l{background:var(--amber)}
+.ring-edge.probing{stroke:var(--blue);stroke-dasharray:4 4;stroke-width:4}
+.node.area-r circle{stroke:#d6a1ff;stroke-width:3}.node.area-l circle{stroke:var(--amber);stroke-width:3}
+.node.unexplored-u circle{fill:#1c2232}
+.agent-token.a2 circle{fill:#3b2d1e;stroke:var(--amber)}.agent-token.a2 text{fill:#ffe0b0}
+.interval-strip{padding:12px 20px;border-bottom:1px solid var(--line);font-size:.8125rem;color:var(--muted);background:#101a29}
+.interval-strip b{color:var(--ink);font-weight:600}
+.port-row{display:grid;grid-template-columns:1fr auto;gap:8px;padding:6px 0;border-bottom:1px solid #243146;font-size:.8125rem}
+.port-state{font:.75rem ui-monospace,monospace;text-transform:uppercase}.port-state.safe{color:var(--cyan)}.port-state.active{color:var(--blue)}.port-state.unexplored{color:#8a9db5}
+.agent-chip.a2{border-color:#6e5433;color:var(--amber);background:#312b26}
+.node.hole circle,.node.hole.area-r circle,.node.hole.area-l circle{fill:#090b14;stroke:var(--red);stroke-width:3}

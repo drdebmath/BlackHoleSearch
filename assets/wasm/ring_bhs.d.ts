@@ -1,6 +1,19 @@
 /* tslint:disable */
 /* eslint-disable */
 export function verify_timed_case(nodes: number, fault_bound: number, black_hole: number, faulty_scouts: number): string;
+export function verify_divide(nodes: number, black_hole: number): string;
+/**
+ * Wasm interface used by the viewer (`assets/divide.js`).
+ */
+export class DivideEngine {
+  free(): void;
+  constructor(config: string);
+  step(agent: number): string;
+  export(): string;
+  static replay(file: string): DivideEngine;
+  schedule(): Uint32Array;
+  snapshot(): string;
+}
 export class Engine {
   free(): void;
   constructor(config: string);
@@ -18,12 +31,20 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
   readonly memory: WebAssembly.Memory;
+  readonly __wbg_divideengine_free: (a: number, b: number) => void;
   readonly __wbg_engine_free: (a: number, b: number) => void;
+  readonly divideengine_export: (a: number, b: number) => void;
+  readonly divideengine_new: (a: number, b: number, c: number) => void;
+  readonly divideengine_replay: (a: number, b: number, c: number) => void;
+  readonly divideengine_schedule: (a: number, b: number) => void;
+  readonly divideengine_snapshot: (a: number, b: number) => void;
+  readonly divideengine_step: (a: number, b: number, c: number) => void;
   readonly engine_apply: (a: number, b: number, c: number, d: number) => void;
   readonly engine_autoplay: (a: number, b: number, c: number) => void;
   readonly engine_new: (a: number, b: number, c: number) => void;
   readonly engine_snapshot: (a: number, b: number) => void;
   readonly engine_step: (a: number, b: number, c: number, d: number) => void;
+  readonly verify_divide: (a: number, b: number, c: number) => void;
   readonly verify_timed_case: (a: number, b: number, c: number, d: number, e: number) => void;
   readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
   readonly __wbindgen_export_0: (a: number, b: number, c: number) => void;

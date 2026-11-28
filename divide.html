@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Algorithm Divide (Dobrev et al.): two co-located asynchronous agents locate a black hole in a ring with whiteboards and cautious walk. Rust/WebAssembly engine.">
+  <meta name="theme-color" content="#0c121d">
+  <title>Ring Lab · Divide (two agents)</title>
+  <link rel="stylesheet" href="assets/style.css?v=3">
+  <link rel="stylesheet" href="assets/divide.css?v=1">
+  <script type="module" src="assets/divide.js?v=1"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-symbol" aria-hidden="true">◉</span><span>RING LAB<small>BLACK HOLE SEARCH</small></span></a>
+    <nav aria-label="Main navigation"><a href="./">Byzantine viewer</a><a href="#model">Model &amp; protocol</a><a href="legacy/">Original simulators ↗</a><span id="engine-status" class="engine-status">Loading engine…</span></nav>
+  </header>
+  <main>
+    <div class="workspace-heading"><div><p class="eyebrow">BASELINE / ASYNCHRONOUS AGENTS · WHITEBOARDS</p><h1>Divide: two agents, one black hole.</h1></div><p>Dobrev, Flocchini, Prencipe &amp; Santoro, Algorithm 1.<br>You are the scheduler: choose which agent acts next.</p></div>
+    <div id="error" class="error" role="alert" hidden></div>
+    <noscript><p class="error">Enable JavaScript and WebAssembly to run this simulator.</p></noscript>
+    <div class="workspace">
+      <aside class="panel setup-panel">
+        <div class="panel-heading"><span class="section-number">01</span><h2>Ring</h2></div>
+        <form id="setup">
+          <div class="input-pair"><label>Ring nodes<input id="nodes" type="number" min="3" max="64" value="10" required></label><label>Black hole<select id="black-hole" aria-label="Black hole node"></select></label></div>
+          <p class="help">Known n, home v0, two honest co-located agents. A1 explores clockwise (port 0), A2 counterclockwise (port 1).</p>
+          <button type="submit" class="primary full" id="build" disabled>Create new run</button>
+        </form>
+        <div class="divider"></div>
+        <div class="panel-heading"><span class="section-number">02</span><h2>Scheduler</h2></div>
+        <p class="help">Each action: read/write the local whiteboard, then cross at most one edge. Delaying an agent looks, to its partner, exactly like losing it.</p>
+        <div class="step-buttons"><button id="step-a1" disabled>Step A1</button><button id="step-a2" disabled>Step A2</button></div>
+        <label>Play policy<select id="policy"><option value="round-robin">Alternate (synchronous)</option><option value="random">Random interleaving</option><option value="favor0">Delay A2 (A1 first)</option><option value="favor1">Delay A1 (A2 first)</option></select></label>
+        <label id="seed-field" hidden>Seed<input id="seed" type="number" min="1" value="1"></label>
+        <div class="file-actions"><button id="export" disabled>Export run</button><label class="file-button">Import run<input id="import" type="file" accept=".json,application/json"></label></div>
+      </aside>
+
+      <section class="center-column" aria-label="Simulation viewer">
+        <div class="panel ring-panel">
+          <div class="ring-toolbar"><span id="run-label">10 NODES · 2 AGENTS</span><label class="check-label"><input id="show-truth" type="checkbox" checked>Show black hole</label></div>
+          <div id="interval" class="interval-strip" aria-live="polite"></div>
+          <div class="ring-stage"><svg id="ring" viewBox="0 0 700 570" role="img" aria-label="Ring with port states, assigned areas and agents"></svg><div class="ring-center"><span id="phase-label" class="eyebrow">ROUND 1</span><strong id="step-number">00</strong><span class="round-caption">ACTIONS</span><span id="ring-status">Both agents at home</span></div></div>
+          <div class="legend"><span><i class="dot safe"></i>Safe link</span><span><i class="dot probing"></i>Active port (probe in progress or lost)</span><span><i class="dot unknown"></i>Unexplored</span><span><i class="dot area-r"></i>A1 area</span><span><i class="dot area-l"></i>A2 area</span><span><i class="dot danger"></i>Black hole (observer)</span></div>
+          <div class="transport"><button id="back" aria-label="Previous action" disabled>←</button><button id="play" class="primary" disabled>▶ Play</button><button id="restart" aria-label="Rewind to the start" disabled>↺</button><label class="speed-label">Speed<select id="speed"><option value="700">1×</option><option value="250" selected>3×</option><option value="60">10×</option></select></label></div>
+          <div class="timeline"><input id="timeline" type="range" min="0" max="0" value="0" aria-label="Replay action" disabled><span id="timeline-label">0 / 0</span></div>
+        </div>
+        <div class="metrics"><div><span>Moves A1 · A2</span><strong id="moves">0 · 0</strong></div><div><span>Total moves</span><strong id="total-moves">0</strong></div><div><span>Black-hole losses</span><strong id="loss-count">0</strong></div><div><span>Outcome</span><strong id="outcome">Running</strong></div></div>
+        <section class="panel verification-panel">
+          <div class="panel-heading"><span class="section-number">03</span><h2>Every schedule</h2></div>
+          <p>Explore every interleaving of atomic actions for this n and every black-hole position, in Rust. A pass means: no schedule loops, never more than one agent lost, Rule 2 never forces a wait, and every survivor terminates knowing the hole.</p>
+          <div class="verify-actions"><button id="verify-start" class="primary" disabled>Check all schedules</button></div>
+          <p id="verify-status" role="status" aria-live="polite">Exhaustive in the atomic-action model; supported for n ≤ 24.</p>
+          <div id="verify-results" class="verify-results"></div>
+        </section>
+      </section>
+
+      <aside class="right-column">
+        <section class="panel inspector"><div class="panel-heading"><h2>Whiteboard</h2><span id="selected-node" class="node-badge">v0</span></div><p class="help">Select a node. Port states and the latest note are all an agent can read here.</p><div id="whiteboard" class="whiteboard"></div></section>
+        <section class="panel roster-panel"><div class="panel-heading"><h2>Agent memory</h2></div><div id="roster" class="roster"></div></section>
+      </aside>
+    </div>
+
+    <section class="panel event-panel"><div class="panel-heading"><h2>Execution trace</h2><span class="hint">Observer view · includes destruction</span></div><div id="event-log" class="event-log" role="log" aria-label="Execution trace"></div></section>
+    <details id="model" class="panel model"><summary>Model &amp; protocol assumptions</summary><div class="model-grid">
+      <div><h3>Model (Section 2)</h3><p>An oriented ring of known size n with home v0 and one black hole that destroys any arriving agent without trace. Agents are asynchronous: every action takes finite but unpredictable time. Each node has a whiteboard accessed in mutual exclusion. Here an adversarial scheduler picks which enabled agent performs its next atomic action.</p><p>This is a separate model from the main viewer’s synchronous Byzantine message faults: both agents are honest, and nobody can tell a slow agent from a destroyed one.</p></div>
+      <div><h3>Cautious walk (Section 2.2)</h3><p>A port is <b>unexplored</b>, <b>active</b> (an agent left through it and none has arrived through it) or <b>safe</b> (an agent arrived through it). Rule 1: after crossing an unexplored port, return immediately, which makes it safe, then go back. Rule 2: never leave through an active port. So at most one agent dies per dangerous link.</p></div>
+      <div><h3>Divide (Section 3.1, Algorithm 1)</h3><p>Round i splits the unexplored path U<sub>i</sub> into two contiguous halves: A1 explores the clockwise one, A2 the counterclockwise one. Only one half holds the hole, so one agent finishes. It crosses the explored area along safe ports to the first node v with no safe port onward. If |U<sub>i+1</sub>| = 1 that node is the hole. Otherwise it writes the next round’s split on v’s whiteboard, overwriting older notes, and explores its new half. The partner adopts the note when (if) it returns to v.</p></div>
+      <div><h3>What is measured</h3><p>Moves (edge traversals) and scheduler actions are counted separately; neither is wall-clock time. The paper proves 2n log n + O(n) moves. The survivor’s conclusion uses only its memory and whiteboards; the black-hole marker is drawing-only. When the hole is identified, a note is left at v so a surviving partner that arrives there also terminates knowing it.</p></div>
+    </div></details>
+  </main>
+  <footer><span>RING LAB / DIVIDE BASELINE · KNOWN n · ASYNCHRONOUS · WHITEBOARDS</span><span>Rust → WebAssembly · runs entirely in your browser</span><a href="./">Byzantine viewer</a></footer>
+</body>
+</html>

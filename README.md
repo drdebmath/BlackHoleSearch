@@ -164,6 +164,32 @@ starts or a hole adjacent to home. Those runs terminate as **All agents lost**,
 not as a successful search. Changing the launch gap can change whether a
 later agent survives long enough to read two overdue backward obligations.
 
+## Divide — two co-located agents, asynchronous (baseline)
+
+[Open the Divide viewer](https://drdebmath.github.io/BlackHoleSearch/divide.html) ·
+[model, hand trace and verification](docs/divide.md)
+
+A separate literature baseline: Algorithm 1 (**Divide**) of Dobrev, Flocchini,
+Prencipe and Santoro, *Mobile Search for a Black Hole in an Anonymous Ring*
+(Algorithmica 2007). Two honest agents start at home in a ring of known size,
+communicate only through whiteboards, and move by **cautious walk**. The model
+is **asynchronous**: you act as the scheduler, choosing which agent performs its
+next atomic action. Each round splits the unexplored path in two; the agent that
+finishes its half crosses the explored area, leaves the next split on the
+partner's frontier whiteboard, and continues. When one unexplored node remains,
+it is the black hole.
+
+This mode is independent of the Byzantine message-fault engines above. Agents
+decide from their own memory and local whiteboard only. A Rust checker explores
+**every** interleaving for n ≤ 24 (unit tests: every hole, n = 3–11). The native
+CLI runs, replays and verifies the same engine:
+
+```sh
+cargo run --release --bin ring-bhs -- divide run --nodes 6 --hole 4 --out run.json
+cargo run --release --bin ring-bhs -- divide replay run.json
+cargo run --release --bin ring-bhs -- divide verify --nodes 12
+```
+
 ## Adversarial schedules and replay
 
 - **Live mode:** Play pauses only when a living Byzantine agent has a
@@ -219,6 +245,10 @@ assets/session.js          Wasm adapter, adversarial schedules, replay
 assets/wasm/               Compiled Rust and generated bindings
 core/src/lib.rs            Shared engine, earlier protocols, action validation
 core/src/timed.rs          General-f timed scouts and exact message checker
+core/src/divide.rs         Divide baseline (two agents, async), exhaustive checker
+core/src/bin/ring-bhs.rs   Native CLI: divide run / replay / verify
+divide.html, assets/divide.*  Divide viewer
+docs/divide.md             Divide model, hand trace, verification
 PROOF.md                   Correctness and adversary reduction proof
 assets/verify-worker.js     Background verifier
 assets/coverage.js          Exact combinatorial coverage counters
