@@ -33,6 +33,33 @@ pair of hole positions and checks identical decisions until the first loss.
 | Step 5: proceed to round i+1 | traveler switches to `Explore` with its new target |
 | Step 6: partner reads the message when (if) it returns to v | `Event::Adopt` (any newer round number read in `Explore`) |
 
+## Flowchart
+
+What each agent does, round by round (Algorithm 1 with cautious walk):
+
+```mermaid
+flowchart TD
+    S(["Round i: split the unexplored path U_i into two halves"]) --> E["Explore own half in own direction"]
+    E --> P{"Next port in my direction?"}
+    P -- "safe" --> M["Move through it"]
+    P -- "unexplored" --> C["Mark it active, step in, step straight back so it becomes safe, then step in again"]
+    P -- "active" --> W["Wait: never leave through an active port"]
+    M --> D{"Reached the end of my half?"}
+    C --> D
+    D -- "no" --> P
+    D -- "yes" --> T["Walk back along safe ports towards the partner's side"]
+    T --> V["Stop at the first node v with no safe port onward"]
+    V --> U{"Unexplored nodes left between the two trails?"}
+    U -- "exactly 1" --> F[["That node is the black hole: write Found at v and terminate"]]
+    U -- "2 or more" --> A["Write the next split and round number on v's whiteboard"]
+    A --> S
+    R["Partner later reads the newer round at its frontier"] -.-> E
+```
+
+The agent whose half contains the black hole never finishes: it is lost
+on its cautious step into the hole, or it is delayed, which looks the same
+to its partner. Only the other agent reaches "Walk back".
+
 ## First exercise — hand trace: n = 6, black hole v4
 
 Split of U₁ = {v1…v5}: |U₁| = 5, A1 gets {v1, v2, v3} (target v3), A2 gets
