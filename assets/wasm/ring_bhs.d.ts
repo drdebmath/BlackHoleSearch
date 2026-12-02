@@ -26,6 +26,18 @@ export class Engine {
   autoplay(rounds: number): string;
   snapshot(): string;
 }
+/**
+ * WebAssembly wrapper for the general-graph Black Hole Search engine (`graph_bhs`).
+ */
+export class GraphEngine {
+  free(): void;
+  export_run(): string;
+  step_round(): string;
+  constructor(config_json: string);
+  snapshot(): string;
+  run_steps(max_steps: number): string;
+  step_once(): string;
+}
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -33,6 +45,7 @@ export interface InitOutput {
   readonly memory: WebAssembly.Memory;
   readonly __wbg_divideengine_free: (a: number, b: number) => void;
   readonly __wbg_engine_free: (a: number, b: number) => void;
+  readonly __wbg_graphengine_free: (a: number, b: number) => void;
   readonly divideengine_export: (a: number, b: number) => void;
   readonly divideengine_new: (a: number, b: number, c: number) => void;
   readonly divideengine_replay: (a: number, b: number, c: number) => void;
@@ -44,6 +57,12 @@ export interface InitOutput {
   readonly engine_new: (a: number, b: number, c: number) => void;
   readonly engine_snapshot: (a: number, b: number) => void;
   readonly engine_step: (a: number, b: number, c: number, d: number) => void;
+  readonly graphengine_export_run: (a: number, b: number) => void;
+  readonly graphengine_new: (a: number, b: number, c: number) => void;
+  readonly graphengine_run_steps: (a: number, b: number, c: number) => void;
+  readonly graphengine_snapshot: (a: number, b: number) => void;
+  readonly graphengine_step_once: (a: number, b: number) => void;
+  readonly graphengine_step_round: (a: number, b: number) => void;
   readonly verify_divide: (a: number, b: number, c: number) => void;
   readonly verify_timed_case: (a: number, b: number, c: number, d: number, e: number) => void;
   readonly __wbindgen_add_to_stack_pointer: (a: number) => number;

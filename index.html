@@ -1,75 +1,194 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A ring-only black hole search laboratory with a Rust/WebAssembly engine and reproducible Byzantine message schedules.">
-  <meta name="theme-color" content="#0c121d">
-  <title>Ring Lab · Black Hole Search</title>
-  <link rel="stylesheet" href="assets/style.css?v=3">
-  <script type="module" src="assets/app.js?v=3"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Black Hole Search · Mobility Matters</title>
+  <meta name="description" content="Black Hole Search simulator running a Rust/WebAssembly engine over rings and general graphs with whiteboards, F2F, tokens, faults, gray holes, black links, and temporal dynamics.">
+  <script>
+    // Theme before first paint: "system" (default), "light" or "dark".
+    (() => {
+      let t = "system";
+      try { t = localStorage.getItem("bhs-theme") || "system"; } catch {}
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/kit/tokens.css">
+  <link rel="stylesheet" href="assets/kit/chrome.css">
+  <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="./"><span class="brand-symbol" aria-hidden="true">◉</span><span>RING LAB<small>BLACK HOLE SEARCH</small></span></a>
-    <nav aria-label="Main navigation"><a href="divide.html">Divide · 2 agents</a><a href="#model">Model & protocol</a><a href="legacy/">Original simulators ↗</a><span id="engine-status" class="engine-status">Loading engine…</span></nav>
-  </header>
-  <main>
-    <div class="workspace-heading"><div><p class="eyebrow">ORIENTED RING / MESSAGE-ONLY FAULTS</p><h1>Trace the algorithm, agent by agent.</h1></div><p>Port 0 is clockwise. Port 1 is counterclockwise.<br>Only messages can deviate from the protocol.</p></div>
-    <div id="error" class="error" role="alert" hidden></div>
-    <noscript><p class="error">Enable JavaScript and WebAssembly to run this simulator.</p></noscript>
-    <div class="workspace">
-      <aside class="panel setup-panel">
-        <div class="panel-heading"><span class="section-number">01</span><h2>Ring & team</h2></div>
-        <form id="setup">
-          <label>Algorithm<select id="algorithm"><option value="timed_scouts">Timed scouts · known n · every f &gt; 0</option><option value="one_two_two">1,2,2 · solo + two cautious pairs</option><option value="two_forward_one_back">Two forward, one back · all agents</option></select></label>
-          <label id="launch-gap-field" hidden>Launch gap (rounds)<input id="launch-gap" type="number" min="0" max="12" value="1"><span class="help">0 starts everyone together; 1 staggers by one round; 3 separates complete movement cycles.</span></label>
-          <div class="input-pair"><label>Ring nodes<input id="nodes" name="nodes" type="number" min="3" max="40" value="10" required></label><label>Black hole<select id="black-hole" name="black-hole" aria-label="Black hole node"></select></label></div>
-          <label id="fault-bound-field">Fault bound f<input id="fault-bound" type="number" min="1" max="12" value="1" required><span class="help">Proof: every positive f. Viewer: f = 1–12.</span></label><label>Team <span id="team-hint" class="hint">2f + 2 agents</span><input id="agent-count" name="agent-count" type="number" min="4" max="26" value="4" readonly></label>
-          <fieldset><legend>Byzantine agents <span id="fault-count" class="hint">f = 1</span></legend><div id="identity-picker" class="identity-picker"></div><p id="role-help" class="help">Select at most one Byzantine agent. A1 is the explorer; A2–A3 form P1; A4–A5 form P2. All agents know n.</p></fieldset>
-          <button type="submit" class="primary full" id="build" disabled>Create new run</button>
-          <p id="dirty" class="help" hidden>Configuration changed. Create a new run to apply it.</p>
-        </form>
-        <div class="divider"></div>
-        <div class="panel-heading"><span class="section-number">02</span><h2>Adversarial run</h2></div>
-        <label>Control mode<select id="control-mode"><option value="interactive">Pause at each writing opportunity</option><option value="automatic" selected>Apply the action schedule</option></select></label>
-        <label>Preset<select id="preset"><option value="silence">Always omit writes</option><option value="false0">False port 0 warnings</option><option value="false1">False port 1 warnings</option><option value="alternate">Alternate port 0 / port 1</option><option value="custom">Per-agent defaults</option></select></label>
-        <div id="agent-policies" class="agent-policies"></div>
-        <p class="help">Defaults apply unless an event has an override. If a chosen port really leads to the black hole, that default becomes silence.</p>
-        <div class="file-actions"><button id="export" disabled>Export run</button><label class="file-button">Import run<input id="import" type="file" accept=".json,application/json"></label></div>
-      </aside>
+  <div id="stage">
+    <svg id="canvas" role="img" aria-label="Black Hole Search graph simulation"></svg>
+  </div>
 
-      <section class="center-column" aria-label="Simulation viewer">
-        <div class="panel ring-panel">
-          <div class="ring-toolbar"><span id="run-label">10 NODES · 5 AGENTS · f = 1</span><label class="check-label"><input id="show-truth" type="checkbox" checked>Show black hole</label></div>
-          <div id="stage-strip" class="stage-strip" aria-label="Algorithm stages"></div><div class="ring-stage"><svg id="ring" viewBox="0 0 700 570" role="img" aria-label="Ring graph with nodes, agent positions, and classified edges"></svg><div class="ring-center"><span id="phase-label" class="eyebrow">READY TO EXPLORE</span><strong id="round-number">00</strong><span class="round-caption">ROUND</span><span id="ring-status">Team at home</span></div></div>
-          <div class="legend"><span><i class="dot safe"></i>Visited (observer)</span><span><i class="dot unknown"></i>Unexplored</span><span><i class="dot byz"></i>Suspected</span><span><i class="dot danger"></i>Certified boundary</span><span><i class="dot byz"></i>Byzantine agent</span></div>
-          <div class="transport"><button id="back" aria-label="Previous round" disabled>←</button><button id="play" class="primary" disabled>▶ Play</button><button id="step" disabled>Step →</button><button id="restart" aria-label="Rewind to round zero" disabled>↺</button><label class="speed-label">Speed<select id="speed"><option value="1000">1×</option><option value="400" selected>2×</option><option value="100">5×</option></select></label></div>
-          <div class="timeline"><input id="timeline" type="range" min="0" max="0" value="0" aria-label="Replay round" disabled><span id="timeline-label">0 / 0</span></div>
-        </div>
-        <div class="metrics"><div><span>Safe nodes visited</span><strong id="safe-count">1 / 9</strong></div><div><span>Agents surviving</span><strong id="alive-count">5 / 5</strong></div><div><span>Black-hole losses</span><strong id="loss-count">0</strong></div><div><span>Dangerous edges</span><strong id="danger-count">0 / 2</strong></div></div>
-        <section id="verification-panel" class="panel verification-panel">
-          <div class="panel-heading"><span class="section-number">03</span><h2>Every adversary</h2></div>
-          <p>Check every black-hole location and every placement of up to f Byzantine agents, including every adaptive sequence of legal messages. Equivalent cases are merged using the <a href="PROOF.md">proved reduction</a>.</p>
-          <div class="verify-actions"><button id="verify-start" class="primary" disabled>Verify &amp; autoplay</button><button id="verify-stop" disabled>Stop</button><button id="verify-export" disabled>Export results</button></div>
-          <p id="verify-status" role="status" aria-live="polite">Choose n and f, then start. The tour shows one run per equivalence class; Rust checks every message branch in that class.</p>
-          <progress id="verify-progress" max="1" value="0" aria-label="Verified adversary classes"></progress>
-          <p id="verify-coverage" class="help">The theorem covers all f &gt; 0; executable checks cover your selected n and f. This is an exact reduction, not random sampling.</p>
-          <div id="verify-results" class="verify-results"></div>
-        </section>
-        <section class="panel schedule-panel"><div class="panel-heading"><span class="section-number">03</span><h2>Action schedule</h2><span class="hint">Writing events, not guessed rounds</span></div><form id="add-rule" class="rule-form"><label>Event<input id="rule-event" type="number" min="1" max="100000" value="1" required></label><label>Agent<select id="rule-agent"></select></label><label>Action<select id="rule-action"><option value="silence">Omit write</option><option value="false0">False port 0</option><option value="false1">False port 1</option></select></label><button id="save-rule" type="submit">Set override</button></form><div id="schedule-list" class="schedule-list"><p class="empty">No overrides. Choose actions live, or add an event above.</p></div></section>
-      </section>
+  <!-- Top-left toolbar -->
+  <div id="toolbar" class="panel keep" role="toolbar" aria-label="Simulation controls">
+    <div class="brand"><span data-icon="bhsLogo" data-size="20"></span><span>BHS</span></div>
+    <select id="algorithm" aria-label="Algorithm" title="Algorithm"></select>
+    <button id="examples" class="btn" title="Ready-made setups" aria-label="Examples" aria-haspopup="menu" aria-expanded="false" aria-controls="examples_menu"><span data-icon="list"></span><span class="label">Examples</span></button>
+    <div class="divider"></div>
+    <button id="play" class="btn primary" title="Play / Pause (Space)" aria-label="Play" disabled><span data-icon="play"></span><span class="label">Play</span></button>
+    <button id="step_event" class="btn" title="Step one atomic action / writing opportunity (→)" aria-label="Step fine" disabled><span data-icon="stepEvent"></span></button>
+    <button id="step_time" class="btn" title="Step one full round (Shift + →)" aria-label="Step round" disabled><span data-icon="stepTime"></span></button>
+    <button id="reset" class="btn" title="Reset run with current settings (R)" aria-label="Reset" disabled><span data-icon="reset"></span><span class="label">Reset</span></button>
+    <select id="playback" aria-label="Playback speed" title="Playback speed ([ / ])">
+      <option value="1">1×</option>
+      <option value="5">5×</option>
+      <option value="10" selected>10×</option>
+      <option value="20">20×</option>
+      <option value="100">100×</option>
+      <option value="Infinity">Max</option>
+      <optgroup label="Per turn (4-beat inspection)">
+        <option value="turn:0.25">0.25 s / turn</option>
+        <option value="turn:1">1 s / turn</option>
+        <option value="turn:3">3 s / turn</option>
+      </optgroup>
+    </select>
+    <div class="divider"></div>
+    <button id="toggle_settings" class="btn" aria-pressed="true" title="Settings (S)" aria-label="Settings"><span data-icon="sliders"></span></button>
+    <button id="log_btn" class="btn" aria-pressed="false" title="Execution trace &amp; schedule (L)" aria-label="Execution trace"><span data-icon="code"></span></button>
+    <button id="verify_btn" class="btn" aria-pressed="false" title="Exhaustive adversary verification" aria-label="Verify every adversary"><span data-icon="check"></span><span class="label">Verify</span></button>
+    <div class="divider"></div>
+    <a id="divide_link" class="btn" href="divide.html" title="Algorithm Divide (Dobrev et al. 2-agent async baseline)"><span data-icon="links"></span><span class="label">Divide</span></a>
+    <a id="docs_link" class="btn" href="docs.html" title="How it works: interactive flowcharts of the Rust engine"><span data-icon="book"></span><span class="label">How it works</span></a>
+  </div>
 
-      <aside class="right-column">
-        <section class="panel decision-panel"><div class="panel-heading"><span class="live-dot"></span><h2 id="decision-heading">Next action</h2></div><div id="decision-context" class="decision-context">The Rust engine is loading.</div><div id="decision-choices"></div><button id="commit" class="primary full" disabled>Write & continue →</button><p class="help" id="branch-note">Rewind to any round to choose another continuation.</p></section>
-        <section class="panel inspector"><div class="panel-heading"><h2>Local whiteboard</h2><span id="selected-node" class="node-badge">v0</span></div><p class="help">Select a ring node to inspect its attributed messages. Silence leaves no record.</p><div id="whiteboard" class="whiteboard"><p class="empty">No messages at this node yet.</p></div></section>
-        <section class="panel evidence-panel"><div class="panel-heading"><h2>Search evidence</h2></div><div id="evidence"></div></section><section class="panel roster-panel"><div class="panel-heading"><h2>Agent positions</h2></div><div id="roster" class="roster"></div></section>
-      </aside>
+  <!-- Settings panel (built declaratively via settings-kit.js) -->
+  <section id="settings" class="panel" aria-label="Settings">
+    <div class="panel-head">
+      <h2>Settings</h2>
+      <span class="spacer"></span>
+      <span id="dirty" class="badge warn" hidden title="Press Reset (R) to start a new run with these settings">Reset to apply</span>
+      <button id="close_settings" class="btn small sheet-close" type="button" title="Close settings" aria-label="Close settings"><span data-icon="close" data-size="15"></span></button>
     </div>
+    <div id="settings_body" class="panel-body"></div>
+    <div class="panel-foot">
+      <span>Press Reset (R) to rebuild.</span>
+      <button id="defaults" class="btn small outline" type="button">Defaults</button>
+    </div>
+  </section>
 
-    <section class="panel event-panel"><div class="panel-heading"><h2>Execution trace</h2><span class="hint">Observer view · includes omissions and destruction</span></div><div id="event-log" class="event-log" role="log" aria-label="Execution trace"></div></section>
-    <details id="model" class="panel model"><summary>Model & protocol assumptions</summary><div class="model-grid"><div><h3>Timed scouts · every positive f</h3><p>Use 2f + 2 agents: f + 1 scouts and f + 1 guards. For each clockwise depth d = 1, 2, …, scouts take turns: walk d edges forward, d edges back, then write RETURN_OK(d) at home. Each slot lasts exactly 2d + 1 rounds. Everyone else waits.</p><p>After every scout’s slot, guards read their local home board in a separate round. Any completed-trip receipt proves v<sub>d</sub> safe. If there are none, v<sub>d</sub> is the black hole: a safe trip would have produced at least one honest scout’s receipt. Guards then patrol the safe path indefinitely. They never consult remote deaths or the observer’s marker.</p><p>There are at least one honest scout and one honest guard. False warnings cannot forge a completed-trip receipt. Exactly f + 1 scouts are lost; at least one honest guard survives. Identification takes h[(f + 1)(h + 2) + 1] rounds for a hole at depth h. Each patrol period takes 2(n − 2) rounds. <a href="PROOF.md">Read the proof and exhaustive-check scope</a>.</p></div><div><h3>A deliberately restricted adversary</h3><p>An oriented synchronous ring, one always-active black hole, and a safe home v0. Port 0 leads to (v + 1) mod n; port 1 to (v − 1) mod n. All agents, including Byzantine agents, are destroyed on entry to the black hole.</p><p>Byzantine agents follow every movement and waiting instruction. At each writing opportunity they may only omit their own write or append an attributed false claim that their current port-0 or port-1 neighbor is the black hole. They cannot forge identities, erase records, write remotely, or send false safety reports.</p></div><div><h3>The repository’s 1,2,2 algorithm</h3><p>A1 walks clockwise alone. P1=(A2,A3) and P2=(A4,A5) wait at home through A1’s n-round epoch deadline. P1 then explores clockwise: its leader moves out, returns, and only then do the two members advance together. P2 is released only after P1 is interrupted and no valid certificate reaches home.</p><p>A hole is identified by interrupted own trails from two distinct IDs. A missing report cannot impersonate the missing agent or add another ID. A certificate travels back with its carrier; agents waiting at home learn it only when it arrives there. Survivors then patrol the safe path indefinitely. Play pauses after each patrol period; Step continues.</p><p>Source: <a href="https://github.com/drdebmath/byzBHS/blob/main/OPODIS.tex">OPODIS.tex, known-size algorithm and pseudocode</a> and <a href="https://github.com/drdebmath/byzBHS/blob/main/algorithms.tex">algorithms.tex</a>. This viewer specializes that construction to your always-active black hole and message-only faults.</p></div><div><h3>Two forward, one back · all agents</h3><p>Every agent follows its own repeating port sequence 0, 0, 1 from its launch round. A configurable launch gap separates the agents. Each second-forward departure creates a backward-return obligation; a later agent can read expired obligations on the local whiteboard. Two distinct unresolved own records certify the next clockwise neighbor. That reader then switches to safe-path patrol.</p><p>This is the requested all-agent movement experiment, not the draft’s full unknown-size lockstep construction. It can lose every agent, particularly with simultaneous starts or a black hole adjacent to home. The viewer reports those failures. It never turns the observer’s black-hole marker into an agent’s knowledge.</p></div><div><h3>Reproduce an adversarial run</h3><p>In live mode, play pauses before each Byzantine writing event. Only Byzantine agents with a prescribed write in that round receive a choice. Waiting agents do not write. Arrival records appear in the next read/write phase, before the next movement. In scheduled mode, event overrides take precedence over per-agent defaults. An illegal explicit override stops the run for correction; it is never silently substituted.</p><p>The timeline replays computed rounds. Continuing from an earlier round replaces the later execution. Export stores configuration, defaults, overrides, and the exact committed decisions; import validates and replays them through Rust. Hiding the black-hole marker changes only the drawing. The search never receives that marker as evidence.</p></div></div></details>
-  </main>
-  <footer><span>RING LAB / KNOWN n · MESSAGE-ONLY BYZANTINE AGENTS</span><span>Rust → WebAssembly · runs entirely in your browser</span><a href="legacy/">Open original simulators ↗</a></footer>
+  <!-- Algorithm brief + stage strip -->
+  <div id="model_notes" class="panel folded" role="note"></div>
+
+  <!-- HUD (top-right) -->
+  <section id="hud" class="panel" aria-label="Simulation status" aria-live="polite">
+    <div class="hud-row"><span id="hud_unit" class="k">Round</span><span id="hud_status" class="hud-status">Loading…</span></div>
+    <div id="hud_time" class="hud-time num">0</div>
+    <div class="hud-row"><span class="k">Safe visited</span><span class="v num" id="hud_safe">1 / 9</span></div>
+    <div class="progress" aria-hidden="true"><div id="hud_bar"></div></div>
+    <div class="hud-row hud-extra"><span class="k">Surviving</span><span class="v num" id="hud_alive">4 / 4</span></div>
+    <div class="hud-row hud-extra"><span class="k">Losses</span><span class="v num" id="hud_losses">0</span></div>
+    <div class="hud-row hud-extra"><span class="k">Certified hazards</span><span class="v num" id="hud_hazards">0 / 2</span></div>
+    <div class="hud-row hud-extra" id="hud_gray_row" hidden><span class="k">Gray hole <span class="observer-tag">observer</span></span><span class="v" id="hud_gray"></span></div>
+    <div id="hud_evidence" class="hud-evidence hud-extra"></div>
+  </section>
+
+  <!-- Inspector (built via shell.js createInspector) -->
+  <section id="inspector" class="panel" hidden aria-label="Selection inspector"></section>
+
+  <!-- Legend (bottom-left above timeline) -->
+  <div id="legend" class="panel" aria-label="Legend"></div>
+
+  <!-- Turn caption & interactive Byzantine decision controls -->
+  <div id="turn_caption" class="panel" role="status" aria-live="polite" hidden></div>
+
+  <!-- Timeline scrubber (bottom-centre) -->
+  <div id="timeline" class="panel" aria-label="Replay timeline">
+    <div class="tl-main">
+      <button id="step_back" class="btn small" title="Step back (←)" aria-label="Step back" disabled><span data-icon="stepBack" data-size="14"></span></button>
+      <input id="timeline_range" type="range" min="0" max="0" value="0" aria-label="Replay round or step" disabled>
+      <span id="timeline_label" class="tl-label num">Round 0 / 0</span>
+    </div>
+    <div id="presence_strip" class="presence-strip" hidden></div>
+  </div>
+
+  <!-- Bottom-right view tools -->
+  <div id="tools" class="panel" role="toolbar" aria-label="View tools">
+    <button id="zoom_in" class="btn" title="Zoom in (+)" aria-label="Zoom in"><span data-icon="plus"></span></button>
+    <button id="zoom_out" class="btn" title="Zoom out (−)" aria-label="Zoom out"><span data-icon="minus"></span></button>
+    <button id="fit" class="btn" title="Fit graph in view (F)" aria-label="Fit graph"><span data-icon="fit"></span></button>
+    <button id="toggle_hole" class="btn" aria-pressed="true" title="Show black/gray hole &amp; black links — observer only (B)" aria-label="Show black hole (observer)"><span data-icon="eye"></span></button>
+    <button id="toggle_faults" class="btn" aria-pressed="true" title="Show Byzantine &amp; crash fault identities — observer only" aria-label="Show faults (observer)"><span data-icon="warn"></span></button>
+    <button id="export" class="btn" title="Export &amp; share" aria-label="Export and share" aria-haspopup="menu" aria-expanded="false"><span data-icon="download"></span></button>
+    <button id="fullscreen" class="btn" title="Full screen (Shift + F)" aria-label="Full screen" aria-pressed="false"><span data-icon="fullscreen"></span></button>
+    <button id="theme" class="btn" title="Theme (T)" aria-label="Theme"><span data-icon="moon"></span></button>
+    <button id="help" class="btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><span data-icon="help"></span></button>
+  </div>
+
+  <!-- Log & action schedule bottom drawer (L) -->
+  <section id="log_drawer" class="panel" hidden aria-label="Execution trace and action schedule">
+    <div class="drawer-head">
+      <div class="drawer-tabs" role="tablist">
+        <button id="tab_trace" class="btn small" type="button" role="tab" aria-pressed="true">Execution trace</button>
+        <button id="tab_schedule" class="btn small" type="button" role="tab" aria-pressed="false">Action schedule</button>
+      </div>
+      <span class="observer-tag">observer view</span>
+      <span class="spacer"></span>
+      <button id="close_log" class="btn small" type="button" title="Close drawer (L)" aria-label="Close"><span data-icon="close" data-size="14"></span></button>
+    </div>
+    <div id="log_trace_pane" class="drawer-body">
+      <div id="event_log" class="log-list" role="log" aria-label="Execution trace"></div>
+    </div>
+    <div id="log_schedule_pane" class="drawer-body" hidden>
+      <form id="add_rule" class="rule-form">
+        <label>Event<input id="rule_event" type="number" min="1" max="100000" value="1" required></label>
+        <label>Agent<select id="rule_agent" aria-label="Override agent"></select></label>
+        <label>Action<select id="rule_action" aria-label="Override action">
+          <option value="silence">Omit write</option>
+          <option value="false0">False port 0</option>
+          <option value="false1">False port 1</option>
+        </select></label>
+        <button id="save_rule" class="btn primary small" type="submit">Set override</button>
+      </form>
+      <div id="schedule_list" class="schedule-list"></div>
+    </div>
+  </section>
+
+  <!-- Exhaustive verification side panel -->
+  <section id="verify_panel" class="panel" hidden aria-label="Exhaustive adversary verification">
+    <div class="panel-head">
+      <h2>Every adversary</h2>
+      <span class="spacer"></span>
+      <a class="btn small outline" href="PROOF.md" target="_blank" rel="noopener">Proof</a>
+      <button id="close_verify" class="btn small" type="button" title="Close" aria-label="Close"><span data-icon="close" data-size="15"></span></button>
+    </div>
+    <div class="verify-body">
+      <p class="sub">Checks every black-hole location and every placement of up to f Byzantine agents across every legal adaptive message history, merged by the proved symmetry reduction.</p>
+      <div class="verify-actions">
+        <button id="verify_start" class="btn primary small" type="button" disabled>Verify &amp; autoplay</button>
+        <button id="verify_stop" class="btn small outline" type="button" disabled>Stop</button>
+        <button id="verify_export" class="btn small outline" type="button" disabled>Export JSON</button>
+      </div>
+      <p id="verify_status" class="sub" role="status" aria-live="polite">Choose n and f under Timed scouts, then start.</p>
+      <progress id="verify_progress" max="1" value="0" aria-label="Verified adversary classes"></progress>
+      <p id="verify_coverage" class="sub"></p>
+      <div id="verify_results" class="verify-results"></div>
+    </div>
+  </section>
+
+  <!-- Export & share menu -->
+  <div id="export_menu" class="panel menu" role="menu" hidden>
+    <button class="btn" role="menuitem" data-export="png"><span data-icon="image"></span>Image of the view (PNG)</button>
+    <button class="btn" role="menuitem" data-export="json"><span data-icon="download"></span>Export run (JSON)</button>
+    <button class="btn" role="menuitem" data-export="import"><span data-icon="list"></span>Import run (JSON)…</button>
+    <button class="btn" role="menuitem" data-export="link"><span data-icon="chain"></span>Copy link to this case</button>
+    <button class="btn" role="menuitem" data-export="embed"><span data-icon="code"></span>Embed in a web page…</button>
+  </div>
+  <input id="import_file" type="file" accept=".json,application/json" hidden>
+
+  <!-- Examples menu -->
+  <div id="examples_menu" class="panel menu" role="menu" aria-label="Examples" hidden></div>
+
+  <!-- Transient UI -->
+  <div id="tip" hidden></div>
+  <div id="toast" hidden role="status"></div>
+  <div id="loading" class="overlay plain">
+    <div class="panel dialog"><div class="loading"><span class="spinner"></span><span id="loading_text">Starting the Rust/WASM engine…</span></div></div>
+  </div>
+  <div id="shortcuts" class="overlay" hidden></div>
+
+  <script type="module" src="assets/app.js"></script>
 </body>
 </html>

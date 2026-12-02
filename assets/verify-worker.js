@@ -1,4 +1,4 @@
-import init, { verify_timed_case } from './wasm/ring_bhs.js?v=3';
+import init, { verify_timed_case } from './wasm/ring_bhs.js';
 
 // Work off the UI thread. No random tests: Rust explores every allowed action
 // at each writing opportunity and checks the exact return-record quotient.

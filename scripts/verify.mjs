@@ -1,6 +1,6 @@
 // Reproduce the browser worker's exact checks in Node using the deployed Wasm.
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { initSync, verify_timed_case } from '../assets/wasm/ring_bhs.js?v=3';
+import { initSync, verify_timed_case } from '../assets/wasm/ring_bhs.js';
 import { placementCount, executionCount } from '../assets/coverage.js';
 const nodes = Number(process.argv[2] || 10), f = Number(process.argv[3] || 1);
 initSync({ module: await readFile(new URL('../assets/wasm/ring_bhs_bg.wasm', import.meta.url)) });

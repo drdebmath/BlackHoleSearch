@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { initSync, Engine, verify_timed_case } from '../assets/wasm/ring_bhs.js?v=3';
+import { initSync, Engine, verify_timed_case } from '../assets/wasm/ring_bhs.js';
 import { Session } from '../assets/session.js';
 import { choose, placementCount, placementWeight, executionCount } from '../assets/coverage.js';
 

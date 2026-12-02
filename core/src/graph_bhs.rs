@@ -3269,6 +3269,425 @@ impl GraphBhsSim {
             events: self.events.clone(),
         }
     }
+
+    /// Execute one atomic step (one synchronous round or one asynchronous agent activation).
+    pub fn step_once(&mut self) -> GraphOutcome {
+        if self.outcome == GraphOutcome::Running {
+            match self.config.timing {
+                Timing::Sync => self.step_sync(),
+                Timing::Async => self.step_async(),
+            }
+            self.evaluate_outcome();
+        }
+        self.outcome
+    }
+
+    /// Execute one logical round (one sync step, or up to `agents` async steps).
+    pub fn step_round(&mut self) -> GraphOutcome {
+        let count = match self.config.timing {
+            Timing::Sync => 1,
+            Timing::Async => self.agents.len().max(1),
+        };
+        for _ in 0..count {
+            if self.outcome != GraphOutcome::Running {
+                break;
+            }
+            self.step_once();
+        }
+        self.outcome
+    }
+
+    /// Deterministic 2D layout in normalized `[-1.0, 1.0]` coordinates for each vertex.
+    pub fn compute_layout(&self) -> Vec<[f64; 2]> {
+        let n = self.graph.nodes;
+        if n == 0 {
+            return Vec::new();
+        }
+        match &self.config.topology {
+            TopologySpec::Ring { .. } | TopologySpec::Complete { .. } => {
+                (0..n)
+                    .map(|i| {
+                        let a = (i as f64) * std::f64::consts::TAU / (n as f64)
+                            - std::f64::consts::FRAC_PI_2;
+                        [0.88 * a.cos(), 0.88 * a.sin()]
+                    })
+                    .collect()
+            }
+            TopologySpec::Grid { rows, cols } => {
+                let r_cnt = (*rows).max(1);
+                let c_cnt = (*cols).max(1);
+                (0..n)
+                    .map(|i| {
+                        let r = i / c_cnt;
+                        let c = i % c_cnt;
+                        let x = if c_cnt <= 1 {
+                            0.0
+                        } else {
+                            -0.84 + 1.68 * (c as f64) / ((c_cnt - 1) as f64)
+                        };
+                        let y = if r_cnt <= 1 {
+                            0.0
+                        } else {
+                            -0.80 + 1.60 * (r as f64) / ((r_cnt - 1) as f64)
+                        };
+                        [x, y]
+                    })
+                    .collect()
+            }
+            TopologySpec::Tree { .. } => {
+                let mut depth = vec![usize::MAX; n];
+                let mut levels: Vec<Vec<usize>> = Vec::new();
+                let mut queue = VecDeque::new();
+                depth[0] = 0;
+                queue.push_back(0);
+                while let Some(u) = queue.pop_front() {
+                    let d = depth[u];
+                    if levels.len() <= d {
+                        levels.resize(d + 1, Vec::new());
+                    }
+                    levels[d].push(u);
+                    for link in &self.graph.adj[u] {
+                        if depth[link.neighbor] == usize::MAX {
+                            depth[link.neighbor] = d + 1;
+                            queue.push_back(link.neighbor);
+                        }
+                    }
+                }
+                let max_d = levels.len().saturating_sub(1).max(1);
+                let mut pos = vec![[0.0, 0.0]; n];
+                for (d, nodes) in levels.iter().enumerate() {
+                    let y = if levels.len() <= 1 {
+                        0.0
+                    } else {
+                        -0.82 + 1.64 * (d as f64) / (max_d as f64)
+                    };
+                    let m = nodes.len();
+                    for (idx, &u) in nodes.iter().enumerate() {
+                        let x = if m <= 1 {
+                            0.0
+                        } else {
+                            -0.88 + 1.76 * ((idx as f64) + 0.5) / (m as f64)
+                        };
+                        pos[u] = [x, y];
+                    }
+                }
+                pos
+            }
+            TopologySpec::Hypercube { dim } => {
+                let d = (*dim).max(1);
+                if d == 1 {
+                    return vec![[-0.6, 0.0], [0.6, 0.0]];
+                }
+                if d == 2 {
+                    return vec![[-0.62, -0.62], [0.62, -0.62], [-0.62, 0.62], [0.62, 0.62]];
+                }
+                if d == 3 {
+                    // Clean nested-square Q3 projection
+                    let outer = [[-0.82, -0.78], [0.82, -0.78], [-0.82, 0.78], [0.82, 0.78]];
+                    let inner = [[-0.38, -0.36], [0.38, -0.36], [-0.38, 0.36], [0.38, 0.36]];
+                    return (0..n)
+                        .map(|v| {
+                            let idx = v & 3;
+                            if (v >> 2) & 1 == 0 {
+                                outer[idx]
+                            } else {
+                                inner[idx]
+                            }
+                        })
+                        .collect();
+                }
+                // General d >= 4: orthogonal-ish basis projection with distinct angles
+                let basis: Vec<[f64; 2]> = (0..d)
+                    .map(|k| {
+                        let a = ((k as f64) + 0.28) * std::f64::consts::PI / (d as f64);
+                        [a.cos(), a.sin()]
+                    })
+                    .collect();
+                let mut pos: Vec<[f64; 2]> = (0..n)
+                    .map(|v| {
+                        let mut x = 0.0;
+                        let mut y = 0.0;
+                        for (k, b) in basis.iter().enumerate() {
+                            let s = if (v >> k) & 1 == 1 { 1.0 } else { -1.0 };
+                            x += s * b[0];
+                            y += s * b[1];
+                        }
+                        [x, y]
+                    })
+                    .collect();
+                normalize_layout(&mut pos);
+                pos
+            }
+            TopologySpec::Arbitrary { .. } => {
+                let mut pos: Vec<[f64; 2]> = (0..n)
+                    .map(|i| {
+                        let a = (i as f64) * std::f64::consts::TAU / (n as f64)
+                            - std::f64::consts::FRAC_PI_2;
+                        [0.82 * a.cos(), 0.82 * a.sin()]
+                    })
+                    .collect();
+                // Deterministic Fruchterman-Reingold refinement
+                let area = 4.0_f64;
+                let k = (area / (n as f64)).sqrt();
+                for iter in 0..48 {
+                    let temp = 0.25 * (1.0 - (iter as f64) / 48.0);
+                    let mut disp = vec![[0.0_f64, 0.0_f64]; n];
+                    for i in 0..n {
+                        for j in (i + 1)..n {
+                            let dx = pos[i][0] - pos[j][0];
+                            let dy = pos[i][1] - pos[j][1];
+                            let dist = (dx * dx + dy * dy).sqrt().max(0.01);
+                            let force = (k * k) / dist;
+                            let fx = (dx / dist) * force;
+                            let fy = (dy / dist) * force;
+                            disp[i][0] += fx;
+                            disp[i][1] += fy;
+                            disp[j][0] -= fx;
+                            disp[j][1] -= fy;
+                        }
+                    }
+                    for &(u, v) in &self.graph.edges {
+                        let dx = pos[u][0] - pos[v][0];
+                        let dy = pos[u][1] - pos[v][1];
+                        let dist = (dx * dx + dy * dy).sqrt().max(0.01);
+                        let force = (dist * dist) / k;
+                        let fx = (dx / dist) * force;
+                        let fy = (dy / dist) * force;
+                        disp[u][0] -= fx;
+                        disp[u][1] -= fy;
+                        disp[v][0] += fx;
+                        disp[v][1] += fy;
+                    }
+                    for i in 0..n {
+                        let d = (disp[i][0] * disp[i][0] + disp[i][1] * disp[i][1])
+                            .sqrt()
+                            .max(1e-6);
+                        let step = d.min(temp);
+                        pos[i][0] += (disp[i][0] / d) * step;
+                        pos[i][1] += (disp[i][1] / d) * step;
+                    }
+                }
+                normalize_layout(&mut pos);
+                pos
+            }
+        }
+    }
+
+    /// Serialize full visual snapshot for WebAssembly UI consumers.
+    pub fn snapshot_json(&self) -> String {
+        let n = self.graph.nodes;
+        let layout = self.compute_layout();
+        let horizon = 24usize;
+        let window_start = self.step.saturating_sub(8);
+        let hole_active = self.config.hole_kind.is_active_at(self.step);
+
+        // Determine union of agent-known safe edges & nodes for UI classification
+        let mut known_safe_nodes: BTreeSet<usize> = BTreeSet::new();
+        let mut known_safe_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut known_holes_union: BTreeSet<usize> = BTreeSet::new();
+        let mut known_bl_union: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for a in &self.agents {
+            if a.is_honest() {
+                known_safe_nodes.extend(a.own_safe_nodes.iter().copied());
+                known_safe_edges.extend(a.safe_edges.iter().copied());
+                if let Some(ref hs) = a.known_holes {
+                    known_holes_union.extend(hs.iter().copied());
+                }
+                if let Some(ref bls) = a.known_black_links {
+                    known_bl_union.extend(bls.iter().copied());
+                }
+            }
+        }
+        for b in &self.boards {
+            known_safe_edges.extend(b.safe_edges.iter().copied());
+        }
+
+        let edges: Vec<serde_json::Value> = self
+            .graph
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(eid, &(u, v))| {
+                let port_u = self.graph.adj[u]
+                    .iter()
+                    .position(|l| l.edge_id == eid)
+                    .unwrap_or(0);
+                let port_v = self.graph.adj[v]
+                    .iter()
+                    .position(|l| l.edge_id == eid)
+                    .unwrap_or(0);
+                let available = self.graph.edge_available(eid, self.step, self.config.dynamics);
+                let canon = canonical_edge(u, v);
+                let is_bl = self.black_links.contains(&canon);
+                let pu = self.boards[u].ports.get(port_u).copied().unwrap_or(PortMark::Unexplored);
+                let pv = self.boards[v].ports.get(port_v).copied().unwrap_or(PortMark::Unexplored);
+                let state = if known_bl_union.contains(&canon)
+                    || known_holes_union.contains(&u)
+                    || known_holes_union.contains(&v)
+                {
+                    "dangerous"
+                } else if matches!(pu, PortMark::Active { .. } | PortMark::GrayActive { .. })
+                    || matches!(pv, PortMark::Active { .. } | PortMark::GrayActive { .. })
+                {
+                    "suspected"
+                } else if known_safe_edges.contains(&canon)
+                    || (matches!(pu, PortMark::Safe) && matches!(pv, PortMark::Safe))
+                {
+                    "safe"
+                } else {
+                    "unknown"
+                };
+                let presence: Vec<bool> = (0..horizon)
+                    .map(|t| {
+                        self.graph
+                            .edge_available(eid, window_start + t, self.config.dynamics)
+                    })
+                    .collect();
+                serde_json::json!({
+                    "id": eid,
+                    "u": u,
+                    "v": v,
+                    "port_u": port_u,
+                    "port_v": port_v,
+                    "available": available,
+                    "black_link": is_bl,
+                    "state": state,
+                    "presence": presence,
+                })
+            })
+            .collect();
+
+        let agents: Vec<serde_json::Value> = self
+            .agents
+            .iter()
+            .map(|a| {
+                let role_label = match a.role {
+                    FaultRole::Honest => "honest",
+                    FaultRole::Crash { .. } => "crash",
+                    FaultRole::WeakByzantine => "weak_byzantine",
+                    FaultRole::StrongByzantine => "strong_byzantine",
+                };
+                serde_json::json!({
+                    "id": a.id,
+                    "role": role_label,
+                    "byzantine": a.is_byzantine(),
+                    "strong_byzantine": matches!(a.role, FaultRole::StrongByzantine),
+                    "crash_role": matches!(a.role, FaultRole::Crash { .. }),
+                    "node": a.node,
+                    "alive": a.alive,
+                    "crashed": a.crashed,
+                    "death_cause": a.death_cause,
+                    "mode": a.mode,
+                    "tokens": a.tokens,
+                    "moves": a.moves,
+                    "own_safe_nodes": a.own_safe_nodes.iter().copied().collect::<Vec<_>>(),
+                    "safe_nodes": a.safe_nodes.iter().copied().collect::<Vec<_>>(),
+                    "safe_edges": a.safe_edges.iter().copied().collect::<Vec<_>>(),
+                    "suspected_gray": a.suspected_gray.iter().copied().collect::<Vec<_>>(),
+                    "known_holes": a.known_holes,
+                    "known_black_links": a.known_black_links,
+                    "wait_streak": a.wait_streak,
+                })
+            })
+            .collect();
+
+        let boards: Vec<serde_json::Value> = self
+            .boards
+            .iter()
+            .enumerate()
+            .map(|(u, b)| {
+                serde_json::json!({
+                    "node": u,
+                    "ports": b.ports,
+                    "safe_nodes": b.safe_nodes.iter().copied().collect::<Vec<_>>(),
+                    "safe_edges": b.safe_edges.iter().copied().collect::<Vec<_>>(),
+                    "note": b.note,
+                    "version": b.version,
+                    "node_tokens": self.node_tokens[u],
+                    "port_tokens": self.port_tokens[u],
+                })
+            })
+            .collect();
+
+        let visited: Vec<bool> = (0..n).map(|u| known_safe_nodes.contains(&u)).collect();
+        let last_step = self.step.saturating_sub(1);
+        let last_events: Vec<&GraphEvent> = if self.step == 0 {
+            Vec::new()
+        } else {
+            self.events
+                .iter()
+                .filter(|ev| event_step(ev) == last_step)
+                .collect()
+        };
+        let recent_start = self.events.len().saturating_sub(150);
+
+        serde_json::json!({
+            "config": self.config,
+            "topology": self.config.topology.name(),
+            "nodes": n,
+            "edges": edges,
+            "layout": layout,
+            "visited": visited,
+            "step": self.step,
+            "rounds": self.rounds,
+            "outcome": self.outcome,
+            "note": self.note,
+            "holes": self.holes.iter().copied().collect::<Vec<_>>(),
+            "black_links": self.black_links.iter().copied().collect::<Vec<_>>(),
+            "hole_active": hole_active,
+            "presence_window_start": window_start,
+            "initial_positions": self.initial_positions,
+            "agents": agents,
+            "boards": boards,
+            "port_tokens": self.port_tokens,
+            "node_tokens": self.node_tokens,
+            "metrics": self.metrics,
+            "events": &self.events[recent_start..],
+            "last_events": last_events,
+            "summary": self.summary(),
+        })
+        .to_string()
+    }
+}
+
+fn normalize_layout(pos: &mut [[f64; 2]]) {
+    if pos.is_empty() {
+        return;
+    }
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in pos.iter() {
+        min_x = min_x.min(p[0]);
+        max_x = max_x.max(p[0]);
+        min_y = min_y.min(p[1]);
+        max_y = max_y.max(p[1]);
+    }
+    let span_x = (max_x - min_x).max(1e-6);
+    let span_y = (max_y - min_y).max(1e-6);
+    let cx = (min_x + max_x) / 2.0;
+    let cy = (min_y + max_y) / 2.0;
+    let scale = 1.72 / span_x.max(span_y);
+    for p in pos.iter_mut() {
+        p[0] = (p[0] - cx) * scale;
+        p[1] = (p[1] - cy) * scale;
+    }
+}
+
+fn event_step(ev: &GraphEvent) -> usize {
+    match *ev {
+        GraphEvent::ProbeStart { step, .. }
+        | GraphEvent::MoveSafe { step, .. }
+        | GraphEvent::ProbeReturnComplete { step, .. }
+        | GraphEvent::Destroyed { step, .. }
+        | GraphEvent::Crashed { step, .. }
+        | GraphEvent::TemporalDelay { step, .. }
+        | GraphEvent::GrayHolePass { step, .. }
+        | GraphEvent::F2fExchange { step, .. }
+        | GraphEvent::TokenPlaced { step, .. }
+        | GraphEvent::TokenPicked { step, .. }
+        | GraphEvent::ByzantineAction { step, .. }
+        | GraphEvent::Terminated { step, .. } => step,
+    }
 }
 
 // ---------------------------------------------------------------------------

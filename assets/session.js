@@ -1,4 +1,4 @@
-import { Engine } from './wasm/ring_bhs.js?v=3';
+import { Engine } from './wasm/ring_bhs.js';
 
 export const ACTIONS = ['silence', 'false0', 'false1'];
 export const POLICIES = [...ACTIONS, 'alternate'];

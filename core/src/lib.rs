@@ -1271,6 +1271,53 @@ impl Engine {
     }
 }
 
+/// WebAssembly wrapper for the general-graph Black Hole Search engine (`graph_bhs`).
+#[wasm_bindgen]
+pub struct GraphEngine {
+    sim: graph_bhs::GraphBhsSim,
+}
+
+#[wasm_bindgen]
+impl GraphEngine {
+    #[wasm_bindgen(constructor)]
+    pub fn new(config_json: &str) -> Result<GraphEngine, JsValue> {
+        let cfg: graph_bhs::GraphBhsConfig = serde_json::from_str(config_json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid graph BHS config: {e}")))?;
+        let sim = graph_bhs::GraphBhsSim::new(cfg).map_err(|e| JsValue::from_str(&e))?;
+        Ok(Self { sim })
+    }
+
+    pub fn snapshot(&self) -> String {
+        self.sim.snapshot_json()
+    }
+
+    pub fn step_once(&mut self) -> String {
+        self.sim.step_once();
+        self.sim.snapshot_json()
+    }
+
+    pub fn step_round(&mut self) -> String {
+        self.sim.step_round();
+        self.sim.snapshot_json()
+    }
+
+    pub fn run_steps(&mut self, max_steps: usize) -> String {
+        let cap = max_steps.min(5000);
+        for _ in 0..cap {
+            if self.sim.outcome != graph_bhs::GraphOutcome::Running {
+                break;
+            }
+            self.sim.step_once();
+        }
+        self.sim.snapshot_json()
+    }
+
+    pub fn export_run(&self) -> Result<String, JsValue> {
+        serde_json::to_string_pretty(&self.sim.run_file())
+            .map_err(|e| JsValue::from_str(&format!("Failed to serialize run: {e}")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

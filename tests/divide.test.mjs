@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { initSync, DivideEngine, verify_divide } from '../assets/wasm/ring_bhs.js?v=4';
+import { initSync, DivideEngine, verify_divide } from '../assets/wasm/ring_bhs.js';
 
 initSync({ module: await readFile(new URL('../assets/wasm/ring_bhs_bg.wasm', import.meta.url)) });
 const run = (cfg, pick) => { const e = new DivideEngine(JSON.stringify(cfg)); let s = JSON.parse(e.snapshot()); while (!s.finished) s = JSON.parse(e.step(pick(s))); return [e, s]; };
