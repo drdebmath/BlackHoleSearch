@@ -1312,7 +1312,7 @@ pub fn verify(nodes: usize, black_hole: usize) -> Result<Verification, String> {
 
 ## 7. General-graph BHS (S#32–S#36)
 
-Generalized cautious-walk BHS over port-labelled rings, trees, grids, complete graphs, hypercubes, and custom graphs. Supports sync/async, rooted/dispersed, whiteboard/F2F/tokens, gray holes, multiple holes, black links, crash/Byzantine faults, and temporal edges.
+Generalized cautious-walk BHS over port-labelled rings, trees, grids, complete graphs, hypercubes, and custom graphs. Supports rooted and dispersed teams, whiteboards, face-to-face exchange, tokens, and temporal edges. Gray-hole evidence requires synchronous timing without crash faults. Asynchronous face-to-face probes have no witness timeout.
 
 ```mermaid
 flowchart TD
@@ -1335,23 +1335,28 @@ flowchart TD
 - Honest decisions go strictly through decide_honest(), blind to hidden holes and black links.
 - Exposed to the browser via GraphEngine in core/src/lib.rs with deterministic per-topology layouts.
 
-`step_once` — [`core/src/graph_bhs.rs:3273`](../core/src/graph_bhs.rs#L3273)
+`step_once` — [`core/src/graph_bhs.rs:3385`](../core/src/graph_bhs.rs#L3385)
 
 ```rust
 /// Execute one atomic step (one synchronous round or one asynchronous agent activation).
 pub fn step_once(&mut self) -> GraphOutcome {
     if self.outcome == GraphOutcome::Running {
+        self.last_events.clear();
         match self.config.timing {
             Timing::Sync => self.step_sync(),
             Timing::Async => self.step_async(),
         }
         self.evaluate_outcome();
+        if self.outcome == GraphOutcome::Running && self.step == MAX_GRAPH_STEPS {
+            self.outcome = GraphOutcome::Incomplete;
+            self.note = Some(format!("reached max_steps ({MAX_GRAPH_STEPS})"));
+        }
     }
     self.outcome
 }
 ```
 
-`step_sync` — [`core/src/graph_bhs.rs:2934`](../core/src/graph_bhs.rs#L2934)
+`step_sync` — [`core/src/graph_bhs.rs:3047`](../core/src/graph_bhs.rs#L3047)
 
 ```rust
 /// Synchronous round: all enabled agents observe, decide, then act.
@@ -1394,97 +1399,79 @@ fn step_sync(&mut self) {
     }
 
     let mut any_progress = false;
-    let mut any_temporal = false;
     if matches!(self.config.policy, SchedulePolicy::Adversarial) {
         for &id in &byz_ids {
-            if self.execute_byzantine(id) {
-                any_progress = true;
-            }
+            self.execute_byzantine(id);
         }
     }
     for (id, action) in honest_decisions {
-        if !self.agents[id].is_enabled() {
-            continue;
+        if self.agents[id].is_enabled() {
+            any_progress |= self.apply_honest_action(id, action);
         }
-        let (prog, temp) = self.apply_honest_action(id, action);
-        any_progress |= prog;
-        any_temporal |= temp;
     }
     if !matches!(self.config.policy, SchedulePolicy::Adversarial) {
         for &id in &byz_ids {
-            if self.agents[id].is_enabled() && self.execute_byzantine(id) {
-                any_progress = true;
+            if self.agents[id].is_enabled() {
+                self.execute_byzantine(id);
             }
         }
     }
 
     self.step += 1;
-    self.rounds += 1;
-
-    let any_waiting_timer = self.has_pending_timer_wait();
-    let any_honest_active = self.agents.iter().any(|a| a.is_enabled() && a.is_honest());
-    if !any_progress && !any_temporal && !any_waiting_timer && any_honest_active {
-        self.quiescent_ticks += 1;
-    } else if any_progress {
-        self.quiescent_ticks = 0;
-    }
+    self.finish_sweep(any_progress);
 }
 ```
 
-`step_async` — [`core/src/graph_bhs.rs:3095`](../core/src/graph_bhs.rs#L3095)
+`step_async` — [`core/src/graph_bhs.rs:3198`](../core/src/graph_bhs.rs#L3198)
 
 ```rust
 /// Asynchronous atomic step: scheduler selects one enabled agent.
 fn step_async(&mut self) {
     self.apply_crashes();
-
-    let Some(id) = self.pick_async_agent() else {
-        self.quiescent_ticks += 1;
-        self.step += 1;
-        self.rounds += 1;
-        return;
-    };
-
-    let (made_progress, was_temporal) = if self.agents[id].is_byzantine() {
-        (self.execute_byzantine(id), false)
+    let enabled = self.enabled_mask();
+    if self.sweep_pending == 0 {
+        self.sweep_pending = enabled;
     } else {
-        let u = self.agents[id].node;
-        self.exchange_f2f_at(u);
-        self.read_whiteboard(id);
-        self.observe_tokens(id);
-        self.check_f2f_timeouts(id);
+        self.sweep_pending &= enabled;
+    }
 
-        let (rank, count) = self.colocated_info(id);
-        let view = self.build_local_view(id, rank, count);
-        let params = self.public_params();
-        let action = decide_honest(&self.agents[id], &view, &params);
-        self.apply_honest_action(id, action)
-    };
+    if let Some(id) = self.pick_async_agent() {
+        if self.agents[id].is_byzantine() {
+            self.execute_byzantine(id);
+        } else {
+            let u = self.agents[id].node;
+            self.exchange_f2f_at(u);
+            if self.agents[id].is_enabled() {
+                self.read_whiteboard(id);
+                self.observe_tokens(id);
+
+                let (rank, count) = self.colocated_info(id);
+                let view = self.build_local_view(id, rank, count);
+                let params = self.public_params();
+                let action = decide_honest(&self.agents[id], &view, &params);
+                self.sweep_progress |= self.apply_honest_action(id, action);
+            }
+        }
+        self.sweep_pending &= !(1 << id);
+        self.sweep_pending &= self.enabled_mask();
+    }
 
     self.step += 1;
-    self.rounds += 1;
-
-    let any_waiting_timer = self.has_pending_timer_wait();
-    if made_progress {
-        self.quiescent_ticks = 0;
-    } else if !was_temporal && !any_waiting_timer {
-        self.quiescent_ticks += 1;
+    if self.sweep_pending == 0 {
+        self.finish_sweep(self.sweep_progress);
+        self.sweep_progress = false;
     }
 }
 ```
 
-`decide_honest` — [`core/src/graph_bhs.rs:991`](../core/src/graph_bhs.rs#L991)
+`decide_honest` — [`core/src/graph_bhs.rs:1171`](../core/src/graph_bhs.rs#L1171)
 
 ```rust
 /// Pure, hole-blind decision function for an honest agent.
 ///
 /// Inspects ONLY `agent`, `view` (local node state), and `params` (public model
 /// parameters). Never accesses hidden hole or black-link coordinates.
-pub fn decide_honest(
-    agent: &AgentState,
-    view: &LocalView,
-    params: &PublicParams,
-) -> HonestAction {
+pub fn decide_honest(agent: &AgentState, view: &LocalView, params: &PublicParams) -> HonestAction {
     // 1. Always complete Cautious Walk ProbeReturn first.
     if let AgentMode::ProbeReturn { return_port, .. } = agent.mode {
         if *view.port_available.get(return_port).unwrap_or(&false) {
@@ -1501,7 +1488,8 @@ pub fn decide_honest(
     if params.comm == CommModel::Whiteboard && params.fault_bound == 0 {
         if let Some(BoardNote::FoundHoles { holes, .. }) = &view.board_note {
             let consistent = holes.len() == params.expected_holes
-                && holes.iter().all(|h| !agent.own_safe_nodes.contains(h));
+                && (params.hole_kind_is_gray
+                    || holes.iter().all(|h| !agent.own_safe_nodes.contains(h)));
             if consistent && params.expected_black_links == 0 {
                 return HonestAction::Terminate {
                     holes: holes.clone(),
@@ -1522,49 +1510,52 @@ pub fn decide_honest(
     }
 
     // 3. Check termination from local safe knowledge.
-    if params.expected_holes > 0 {
-        if !params.hole_kind_is_gray && safe.len() == params.nodes - params.expected_holes {
-            let holes: Vec<usize> = (0..params.nodes).filter(|v| !safe.contains(v)).collect();
-            if params.expected_black_links == 0 {
-                return HonestAction::Terminate {
-                    holes,
-                    black_links: Vec::new(),
-                };
-            }
-            if let Some(bl) = deduce_black_links(
-                params.nodes,
-                params.total_edges,
-                params.expected_holes,
-                params.expected_black_links,
-                safe,
-                &agent.safe_edges,
-                &agent.known_degrees,
-            ) {
-                return HonestAction::Terminate {
-                    holes,
-                    black_links: bl,
-                };
-            }
-        } else if params.hole_kind_is_gray {
-            if agent.mode != AgentMode::GrayProbe
-                && safe.len() == params.nodes - params.expected_holes
-                && agent.suspected_gray.is_empty()
-            {
-                // In gray-hole mode, only declare the unvisited vertex(es) as the hole(s)
-                // once every incident port from all safe nodes has been checked (either Safe
-                // or Active, with at least one Active port confirming absorption).
-                let all_ports_classified = agent.known_degrees.len() == safe.len()
-                    && agent.known_degrees.iter().all(|(&u, &deg)| {
-                        (0..deg).all(|p| {
-                            matches!(
-                                agent.known_ports.get(&(u, p)),
-                                Some(PortMark::Safe | PortMark::Active { .. })
-                            )
-                        })
+    if params.hole_kind_is_gray {
+        if params.expected_holes > 0 && agent.suspected_gray.len() == params.expected_holes {
+            return HonestAction::Terminate {
+                holes: agent.suspected_gray.iter().copied().collect(),
+                black_links: Vec::new(),
+            };
+        }
+    } else if params.expected_holes > 0 && safe.len() == params.nodes - params.expected_holes {
+        return HonestAction::Terminate {
+            holes: (0..params.nodes).filter(|v| !safe.contains(v)).collect(),
+            black_links: Vec::new(),
+        };
+    }
+    if params.expected_black_links > 0 && params.fault_bound == 0 {
+        if let Some(black_links) = deduce_black_links(
+            params.nodes,
+            params.total_edges,
+            params.expected_black_links,
+            safe,
+            &agent.safe_edges,
+            &agent.known_degrees,
+        ) {
+            return HonestAction::Terminate {
+                holes: Vec::new(),
+                black_links,
+            };
+        }
+    }
+
+    // Once ordinary exploration stalls, re-probe verified edges to obtain
+    // independent evidence. Never use a failed probe as a navigation edge.
+    if params.hole_kind_is_gray {
+        let waiting_for_token = agent.token_seen.iter().any(|(&(u, _), &(since, _))| {
+            u == view.node
+                && view.step.saturating_sub(since)
+                    < params.temporal_bound.saturating_mul(2).saturating_add(2)
+        });
+        let waiting_for_witness = agent.f2f_active_probes.keys().any(|&(u, _)| u == view.node);
+        if waiting_for_token || (params.fault_bound == 0 && waiting_for_witness) {
+            return HonestAction::Wait;
+        }
+    }
     // … (truncated in flowchart view; open full file on GitHub)
 ```
 
-`evaluate_outcome` — [`core/src/graph_bhs.rs:3133`](../core/src/graph_bhs.rs#L3133)
+`evaluate_outcome` — [`core/src/graph_bhs.rs:3236`](../core/src/graph_bhs.rs#L3236)
 
 ```rust
 fn evaluate_outcome(&mut self) {
@@ -1585,8 +1576,8 @@ fn evaluate_outcome(&mut self) {
             rep_holes.sort_unstable();
             let mut rep_bl = a.known_black_links.clone().unwrap_or_default();
             rep_bl.sort_unstable();
-            let holes_ok = true_holes.is_empty() || rep_holes == true_holes;
-            let bl_ok = true_bl.is_empty() || rep_bl == true_bl;
+            let holes_ok = rep_holes == true_holes;
+            let bl_ok = rep_bl == true_bl;
             if !(holes_ok && bl_ok) {
                 any_false_report = true;
             }
@@ -1615,11 +1606,10 @@ fn evaluate_outcome(&mut self) {
         return;
     }
 
-    let any_probe_return = self.agents.iter().any(|a| {
-        a.is_enabled() && a.is_honest() && matches!(a.mode, AgentMode::ProbeReturn { .. })
-    });
-    let quiesce_limit = (self.agents.len() * 3).max(6) * self.config.dynamics.period_bound();
-    if !any_probe_return && self.quiescent_ticks >= quiesce_limit {
+    let quiesce_limit = self
+        .probe_timeout()
+        .saturating_add(self.agents.len().max(6));
+    if self.quiescent_ticks >= quiesce_limit {
         self.outcome = GraphOutcome::Incomplete;
         self.note =
             Some("quiescent: no surviving honest agent can reach remaining nodes".into());

@@ -33,6 +33,7 @@ export class GraphEngine {
   free(): void;
   export_run(): string;
   step_round(): string;
+  edge_presence(edge: number, round: number): string;
   constructor(config_json: string);
   snapshot(): string;
   run_steps(max_steps: number): string;
@@ -57,6 +58,7 @@ export interface InitOutput {
   readonly engine_new: (a: number, b: number, c: number) => void;
   readonly engine_snapshot: (a: number, b: number) => void;
   readonly engine_step: (a: number, b: number, c: number, d: number) => void;
+  readonly graphengine_edge_presence: (a: number, b: number, c: number, d: number) => void;
   readonly graphengine_export_run: (a: number, b: number) => void;
   readonly graphengine_new: (a: number, b: number, c: number) => void;
   readonly graphengine_run_steps: (a: number, b: number, c: number) => void;

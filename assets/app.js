@@ -131,8 +131,8 @@ const settings = buildSettings($('settings_body'), BHS_SCHEMA, (changedKey, valu
     render();
     return;
   }
-  if (changedKey === 'fault_bound' && values.algorithm === 'timed_scouts') {
-    settings.freeze(locksForAlgorithm(values.algorithm, values));
+  if (changedKey === null || ['fault_bound', 'hole_kind', 'fault_kind'].includes(changedKey)) {
+    refreshModelLocks(values.algorithm);
   }
   markDirty(true);
   renderFaultSlots();
@@ -343,9 +343,16 @@ document.getElementById('settings_body').addEventListener('change', guarded((e) 
 }));
 
 // ------------------------------------------------------------ Run Creation
+function refreshModelLocks(algo) {
+  const gray = !isRingAlgo(algo) && settings.values.hole_kind === 'gray';
+  if (gray && settings.values.fault_kind === 'crash') settings.set('fault_kind', 'none', false);
+  settings.fields.fault_kind.querySelector('option[value="crash"]').disabled = gray;
+  settings.freeze(locksForAlgorithm(algo, settings.values));
+}
+
 function applyAlgorithmLocks(algo) {
   settings.setContext({ algorithm: algo });
-  settings.freeze(locksForAlgorithm(algo, settings.values));
+  refreshModelLocks(algo);
   $('verify_btn').hidden = algo !== 'timed_scouts';
   if (algo !== 'timed_scouts') setVerifyOpen(false);
   $('tab_schedule').hidden = !isRingAlgo(algo);
@@ -355,25 +362,25 @@ function createRun({ resetCamera = false } = {}) {
   pause();
   const algo = algoSel.value;
   applyAlgorithmLocks(algo);
+  const nextMode = isRingAlgo(algo) ? 'ring' : 'graph';
+  const config = nextMode === 'ring'
+    ? buildRingConfig(settings.values, draftFaultAgents)
+    : buildGraphConfig(settings.values, draftFaultAgents);
+  const next = nextMode === 'ring' ? new Session(config) : new GraphSession(config);
   session?.dispose();
+  session = next;
+  mode = nextMode;
   choiceEvent = '';
   choices.clear();
   selection = null;
   selectedEdgeId = null;
   inspector.show(false);
 
-  if (isRingAlgo(algo)) {
-    mode = 'ring';
-    const cfg = buildRingConfig(settings.values, draftFaultAgents);
-    session = new Session(cfg);
+  if (mode === 'ring') {
     if (settings.values.preset !== 'custom') {
-      for (const id of cfg.byzantine) session.setPolicy(id, settings.values.preset);
+      for (const id of config.byzantine) session.setPolicy(id, settings.values.preset);
     }
-    draftFaultAgents = new Set(cfg.byzantine);
-  } else {
-    mode = 'graph';
-    const cfg = buildGraphConfig(settings.values, draftFaultAgents);
-    session = new GraphSession(cfg);
+    draftFaultAgents = new Set(config.byzantine);
   }
 
   markDirty(false);
@@ -1229,8 +1236,8 @@ function renderHud() {
 
   $('hud_unit').textContent = s.config.timing === 'sync' ? 'Round' : 'Step';
   $('hud_time').textContent = String(s.step);
-  $('hud_status').textContent = s.outcome.toUpperCase();
-  $('hud_status').className = `hud-status${s.outcome !== 'running' ? ' ended' : ''}`;
+  $('hud_status').textContent = session.replayLimited ? 'REPLAY LIMIT' : s.outcome.toUpperCase();
+  $('hud_status').className = `hud-status${session.done ? ' ended' : ''}`;
   const safeVisited = s.visited.filter(Boolean).length;
   const safeTotal = Math.max(1, s.nodes - s.holes.length);
   $('hud_safe').textContent = `${safeVisited} / ${safeTotal}`;
@@ -1270,7 +1277,7 @@ function renderBrief() {
         `<span class="chip-tag">${esc(s.topology)} (n=${s.nodes})</span>`,
         `<span class="chip-tag">${esc(s.config.timing)}</span>`,
         `<span class="chip-tag">${esc(s.config.comm)}</span>`,
-        `<span class="chip-tag">${esc(s.config.dynamics.kind)}</span>`,
+        `<span class="chip-tag">${esc(s.summary.dynamics)}</span>`,
         `<span class="chip-tag">${esc(s.config.hole_kind.kind)} hole</span>`,
       ];
 
@@ -1343,8 +1350,8 @@ function renderTimeline() {
     const edge = session.state.edges.find((e) => e.id === selectedEdgeId) || session.state.edges[0];
     const start = session.state.presence_window_start || 0;
     strip.hidden = false;
-    strip.innerHTML = `<span>Edge (${edge.u},${edge.v})</span><div class="presence-cells">${edge.presence.map((ok, i) =>
-      `<span class="presence-cell ${ok ? '' : 'absent'} ${start + i === session.state.step ? 'now' : ''}" title="Step ${start + i}: ${ok ? 'present' : 'absent'}"></span>`).join('')}</div>`;
+    strip.innerHTML = `<span>Edge (${edge.u},${edge.v})</span><div class="presence-cells">${session.edgePresence(edge).map((ok, i) =>
+      `<span class="presence-cell ${ok ? '' : 'absent'} ${start + i === session.state.rounds ? 'now' : ''}" title="Round ${start + i}: ${ok ? 'present' : 'absent'}"></span>`).join('')}</div>`;
   } else {
     strip.hidden = true;
   }
@@ -1485,6 +1492,7 @@ function applyExample(ex) {
   algoSel.value = ex.algorithm;
   applyAlgorithmLocks(ex.algorithm);
   draftFaultAgents = new Set(ex.byzantine || []);
+  settings.freeze({});
   settings.apply(ex.settings);
   createRun({ resetCamera: true });
   $('examples_menu').hidden = true;

@@ -19,6 +19,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub const GRAPH_RUN_FORMAT: &str = "ring-bhs-graph-run";
 pub const GRAPH_RUN_VERSION: u32 = 1;
 pub const MAX_GRAPH_NODES: usize = 256;
+pub const MAX_GRAPH_STEPS: usize = 200_000;
+const MAX_GRAPH_EVENTS: usize = 20_000;
+const PRESENCE_HORIZON: usize = 24;
 
 // ---------------------------------------------------------------------------
 // Configuration types
@@ -239,6 +242,8 @@ pub enum Dynamics {
     /// 1-interval connected dynamic graph: at every step `t`, at most one
     /// non-bridge edge is absent, keeping the snapshot connected.
     OneInterval,
+    /// Alternate a seeded spanning tree with the full graph, bounding edge delays.
+    OneIntervalSeeded { seed: u64 },
     /// Periodic edge schedule: edge `e` is unavailable when `(step + e) % period == 0`.
     Periodic { period: usize },
 }
@@ -247,7 +252,8 @@ impl Dynamics {
     pub fn label(&self) -> String {
         match self {
             Self::Static => "static".into(),
-            Self::OneInterval => "1-interval".into(),
+            Self::OneInterval => "1-interval (rotating single edge)".into(),
+            Self::OneIntervalSeeded { seed } => format!("1-interval-seeded:{seed}"),
             Self::Periodic { period } => format!("periodic:{period}"),
         }
     }
@@ -255,7 +261,7 @@ impl Dynamics {
     pub fn period_bound(&self) -> usize {
         match *self {
             Self::Static => 1,
-            Self::OneInterval => 2,
+            Self::OneInterval | Self::OneIntervalSeeded { .. } => 2,
             Self::Periodic { period } => period.max(2),
         }
     }
@@ -342,6 +348,13 @@ pub struct Graph {
     pub adj: Vec<Vec<PortLink>>,
     /// Indices into `edges` whose removal leaves the graph connected.
     pub non_bridge_edges: Vec<usize>,
+    edge_ports: Vec<(usize, usize)>,
+}
+
+fn mix_seed(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 pub fn canonical_edge(u: usize, v: usize) -> (usize, usize) {
@@ -377,13 +390,8 @@ impl Graph {
                     return Err("tree branching factor must be >= 1".into());
                 }
                 let mut edges = Vec::with_capacity(*nodes - 1);
-                for u in 0..*nodes {
-                    for c in 0..*branching {
-                        let child = u * (*branching) + 1 + c;
-                        if child < *nodes {
-                            edges.push((u, child));
-                        }
-                    }
+                for child in 1..*nodes {
+                    edges.push(((child - 1) / branching, child));
                 }
                 (*nodes, edges)
             }
@@ -498,33 +506,45 @@ impl Graph {
             }
         }
 
-        let mut adj: Vec<Vec<PortLink>> = vec![Vec::new(); nodes];
-        for u in 0..nodes {
-            for &(v, edge_id) in &raw_adj[u] {
-                let reverse_port = raw_adj[v]
-                    .iter()
-                    .position(|&(nb, eid)| nb == u && eid == edge_id)
-                    .ok_or_else(|| format!("missing reciprocal port for ({u},{v})"))?;
-                adj[u].push(PortLink {
-                    neighbor: v,
-                    reverse_port,
-                    edge_id,
-                });
+        let mut edge_ports = vec![(0, 0); edges.len()];
+        for (u, ports) in raw_adj.iter().enumerate() {
+            for (p, &(v, edge)) in ports.iter().enumerate() {
+                if u < v {
+                    edge_ports[edge].0 = p;
+                } else {
+                    edge_ports[edge].1 = p;
+                }
             }
         }
+        let adj = raw_adj
+            .iter()
+            .enumerate()
+            .map(|(u, ports)| {
+                ports
+                    .iter()
+                    .map(|&(neighbor, edge_id)| {
+                        let (lo, hi) = edge_ports[edge_id];
+                        PortLink {
+                            neighbor,
+                            reverse_port: if u < neighbor { hi } else { lo },
+                            edge_id,
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
 
         let mut g = Self {
             nodes,
             edges,
             adj,
             non_bridge_edges: Vec::new(),
+            edge_ports,
         };
         if !g.is_connected_without(None) {
             return Err("graph topology must be connected".into());
         }
-        g.non_bridge_edges = (0..g.edges.len())
-            .filter(|&eid| g.is_connected_without(Some(eid)))
-            .collect();
+        g.non_bridge_edges = g.find_non_bridge_edges();
         Ok(g)
     }
 
@@ -556,26 +576,107 @@ impl Graph {
         count == self.nodes
     }
 
+    fn find_non_bridge_edges(&self) -> Vec<usize> {
+        struct Search<'a> {
+            graph: &'a Graph,
+            visit: Vec<usize>,
+            bridges: Vec<bool>,
+            time: usize,
+        }
+
+        impl Search<'_> {
+            fn dfs(&mut self, u: usize, parent: Option<usize>) -> usize {
+                self.time += 1;
+                self.visit[u] = self.time;
+                let mut low = self.time;
+                for link in &self.graph.adj[u] {
+                    if Some(link.edge_id) == parent {
+                        continue;
+                    }
+                    if self.visit[link.neighbor] == 0 {
+                        let child = self.dfs(link.neighbor, Some(link.edge_id));
+                        self.bridges[link.edge_id] = child > self.visit[u];
+                        low = low.min(child);
+                    } else {
+                        low = low.min(self.visit[link.neighbor]);
+                    }
+                }
+                low
+            }
+        }
+
+        let mut search = Search {
+            graph: self,
+            visit: vec![0; self.nodes],
+            bridges: vec![false; self.edges.len()],
+            time: 0,
+        };
+        search.dfs(0, None);
+        search
+            .bridges
+            .iter()
+            .enumerate()
+            .filter_map(|(edge, &bridge)| (!bridge).then_some(edge))
+            .collect()
+    }
+
+    fn seeded_spanning_tree(&self, seed: u64) -> Vec<bool> {
+        let mut edges: Vec<_> = (0..self.edges.len()).collect();
+        edges.sort_unstable_by_key(|&edge| mix_seed(seed.wrapping_add(edge as u64)));
+        let mut component: Vec<_> = (0..self.nodes).collect();
+        let mut tree = vec![false; self.edges.len()];
+        for edge in edges {
+            let (u, v) = self.edges[edge];
+            let (left, right) = (component[u], component[v]);
+            if left != right {
+                tree[edge] = true;
+                for c in &mut component {
+                    if *c == right {
+                        *c = left;
+                    }
+                }
+            }
+        }
+        tree
+    }
+
     pub fn has_edge(&self, u: usize, v: usize) -> bool {
         let e = canonical_edge(u, v);
         self.edges.binary_search(&e).is_ok()
     }
 
-    /// Deterministic temporal edge availability at `step`.
-    pub fn edge_available(&self, edge_id: usize, step: usize, dynamics: Dynamics) -> bool {
+    /// Deterministic temporal edge availability at a logical round.
+    pub fn edge_available(&self, edge: usize, round: usize, dynamics: Dynamics) -> bool {
+        let tree = match dynamics {
+            Dynamics::OneIntervalSeeded { seed } if round % 2 == 0 => {
+                self.seeded_spanning_tree(seed)
+            }
+            _ => Vec::new(),
+        };
+        self.edge_available_with_tree(edge, round, dynamics, &tree)
+    }
+
+    fn edge_available_with_tree(
+        &self,
+        edge_id: usize,
+        round: usize,
+        dynamics: Dynamics,
+        tree: &[bool],
+    ) -> bool {
         match dynamics {
             Dynamics::Static => true,
             Dynamics::OneInterval => {
                 if self.non_bridge_edges.is_empty() {
                     true
                 } else {
-                    let missing = self.non_bridge_edges[step % self.non_bridge_edges.len()];
+                    let missing = self.non_bridge_edges[round % self.non_bridge_edges.len()];
                     edge_id != missing
                 }
             }
+            Dynamics::OneIntervalSeeded { .. } => round % 2 == 1 || tree[edge_id],
             Dynamics::Periodic { period } => {
                 let p = period.max(2);
-                (step + edge_id) % p != 0
+                (round + edge_id) % p != 0
             }
         }
     }
@@ -589,11 +690,14 @@ impl Graph {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PortMark {
     Unexplored,
-    Active { by: usize },
+    Active {
+        by: usize,
+    },
     Safe,
     GrayActive {
         by: usize,
-        target: usize,
+        origin: usize,
+        target: Option<usize>,
         at_step: usize,
     },
 }
@@ -620,6 +724,7 @@ pub struct Whiteboard {
     pub known_port_targets: BTreeMap<(usize, usize), usize>,
     pub note: Option<BoardNote>,
     pub version: usize,
+    gray_failed_pairs: BTreeSet<(usize, usize)>,
 }
 
 impl Whiteboard {
@@ -632,6 +737,7 @@ impl Whiteboard {
             known_port_targets: BTreeMap::new(),
             note: None,
             version: 0,
+            gray_failed_pairs: BTreeSet::new(),
         }
     }
 }
@@ -691,18 +797,37 @@ pub struct AgentState {
     pub stale_resync_done: bool,
     /// Remaining new safe nodes to discover before running a `SyncSafe` sweep.
     pub explore_quota: usize,
-    /// Confirmed gray holes witnessed via aged persistent active gray-probe ports.
+    /// Gray holes identified by independent failed probe pairs.
     pub suspected_gray: BTreeSet<usize>,
-    /// Nodes currently under gray probe by another agent: `target -> witness_node`.
-    pub tentative_gray: BTreeMap<usize, usize>,
+    gray_failed_pairs: BTreeSet<(usize, usize)>,
+    /// Port token observation interval (first and most recent local observation).
+    token_seen: BTreeMap<(usize, usize), (usize, usize)>,
     /// Cursor for deterministic gray-hole re-probing.
     pub gray_probe_cursor: usize,
-    /// In F2F mode, active probe witnessed at `(node, port) -> (prober_id, target_opt, started_step)`.
-    pub f2f_active_probes: BTreeMap<(usize, usize), (usize, Option<usize>, usize)>,
+    /// Active probes heard at a co-located departure.
+    f2f_active_probes: BTreeMap<(usize, usize), WitnessedProbe>,
     /// Deduced holes / black links on termination.
     pub known_holes: Option<Vec<usize>>,
     pub known_black_links: Option<Vec<(usize, usize)>>,
     pub wait_streak: usize,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MemoryFact {
+    Visited(usize),
+    Edge((usize, usize)),
+    Degree(usize, usize),
+    Target((usize, usize), usize),
+    Returned((usize, usize)),
+    GrayFailure((usize, usize)),
+    Answer(Vec<usize>, Vec<(usize, usize)>),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+struct WitnessedProbe {
+    by: usize,
+    target: Option<usize>,
+    started: usize,
 }
 
 impl AgentState {
@@ -739,12 +864,61 @@ impl AgentState {
             stale_resync_done: false,
             explore_quota: init_quota.max(1),
             suspected_gray: BTreeSet::new(),
-            tentative_gray: BTreeMap::new(),
+            gray_failed_pairs: BTreeSet::new(),
+            token_seen: BTreeMap::new(),
             gray_probe_cursor: 0,
             f2f_active_probes: BTreeMap::new(),
             known_holes: None,
             known_black_links: None,
             wait_streak: 0,
+        }
+    }
+
+    fn shared_facts(&self) -> impl Iterator<Item = MemoryFact> + '_ {
+        let answer = self
+            .known_holes
+            .as_ref()
+            .zip(self.known_black_links.as_ref())
+            .map(|(holes, links)| MemoryFact::Answer(holes.clone(), links.clone()));
+        self.safe_nodes
+            .iter()
+            .copied()
+            .map(MemoryFact::Visited)
+            .chain(self.safe_edges.iter().copied().map(MemoryFact::Edge))
+            .chain(
+                self.known_degrees
+                    .iter()
+                    .map(|(&u, &d)| MemoryFact::Degree(u, d)),
+            )
+            .chain(
+                self.port_targets
+                    .iter()
+                    .map(|(&key, &to)| MemoryFact::Target(key, to)),
+            )
+            .chain(self.known_ports.iter().filter_map(|(&key, mark)| {
+                (*mark == PortMark::Safe).then_some(MemoryFact::Returned(key))
+            }))
+            .chain(
+                self.gray_failed_pairs
+                    .iter()
+                    .copied()
+                    .map(MemoryFact::GrayFailure),
+            )
+            .chain(answer)
+    }
+
+    fn refresh_gray_evidence(&mut self, expected_holes: usize) {
+        // Each distinct incident failed pair requires a different gray neighbor
+        // if the shared endpoint is normal. There are only expected_holes holes.
+        let mut incidents = BTreeMap::new();
+        for &(u, v) in &self.gray_failed_pairs {
+            for node in [u, v] {
+                let count = incidents.entry(node).or_insert(0);
+                *count += 1;
+                if *count > expected_holes {
+                    self.suspected_gray.insert(node);
+                }
+            }
         }
     }
 
@@ -803,12 +977,13 @@ pub struct LocalView {
     pub board_note: Option<BoardNote>,
     /// Current per-port token counts (empty when `comm != Tokens`).
     pub port_tokens: Vec<usize>,
-    /// Rank of this agent among co-located enabled honest agents at `node` (0-indexed).
+    /// Rank of this agent among co-located agents at `node` (0-indexed).
     pub colocated_rank: usize,
-    /// Number of co-located enabled honest agents at `node`.
+    /// Number of co-located agents at `node`.
     pub colocated_count: usize,
     /// Current global step / round counter.
     pub step: usize,
+    pub round: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -836,23 +1011,19 @@ pub enum HonestAction {
     Wait,
 }
 
-/// Deduce black links solely from known safe nodes, known degrees, and safe edges.
+/// Find the unique simple graph completion consistent with observed adjacency and degrees.
+/// With every safe edge accounted for, the actual graph must be among the completions.
 fn deduce_black_links(
     nodes: usize,
     total_edges: usize,
-    expected_holes: usize,
     expected_black_links: usize,
     safe_nodes: &BTreeSet<usize>,
     safe_edges: &BTreeSet<(usize, usize)>,
     known_degrees: &BTreeMap<usize, usize>,
 ) -> Option<Vec<(usize, usize)>> {
-    if expected_black_links == 0 {
-        return Some(Vec::new());
-    }
-    if safe_nodes.len() != nodes - expected_holes {
-        return None;
-    }
-    if expected_holes == 0 && safe_edges.len() != total_edges.saturating_sub(expected_black_links) {
+    if safe_nodes.len() != nodes
+        || safe_edges.len() != total_edges.checked_sub(expected_black_links)?
+    {
         return None;
     }
     let mut safe_deg: BTreeMap<usize, usize> = BTreeMap::new();
@@ -864,76 +1035,68 @@ fn deduce_black_links(
     for &u in safe_nodes {
         let deg = *known_degrees.get(&u)?;
         let sdeg = *safe_deg.get(&u).unwrap_or(&0);
+        if deg < sdeg {
+            return None;
+        }
         if deg > sdeg {
             deficits.push((u, deg - sdeg));
         }
     }
     let total_deficit: usize = deficits.iter().map(|&(_, d)| d).sum();
-    if expected_holes == 0 && total_deficit != 2 * expected_black_links {
+    if total_deficit != 2 * expected_black_links {
         return None;
     }
-    if expected_holes == 0 && expected_black_links == 1 {
-        if deficits.len() == 2 && deficits[0].1 == 1 && deficits[1].1 == 1 {
-            return Some(vec![canonical_edge(deficits[0].0, deficits[1].0)]);
-        }
-        return None;
-    }
-    if expected_holes == 0 && expected_black_links <= 4 {
-        let mut stubs: Vec<usize> = Vec::new();
-        for &(u, d) in &deficits {
-            for _ in 0..d {
-                stubs.push(u);
-            }
-        }
-        let mut solutions: Vec<Vec<(usize, usize)>> = Vec::new();
-        let mut current: Vec<(usize, usize)> = Vec::new();
-        fn backtrack(
-            stubs: &[usize],
-            used: &mut [bool],
-            safe_edges: &BTreeSet<(usize, usize)>,
-            current: &mut Vec<(usize, usize)>,
-            solutions: &mut Vec<Vec<(usize, usize)>>,
-        ) {
-            if solutions.len() > 1 {
-                return;
-            }
-            let Some(first) = used.iter().position(|&u| !u) else {
-                let mut sol = current.clone();
-                sol.sort();
-                if !solutions.contains(&sol) {
-                    solutions.push(sol);
-                }
-                return;
-            };
-            used[first] = true;
-            let u = stubs[first];
-            for second in (first + 1)..stubs.len() {
-                if used[second] {
-                    continue;
-                }
-                let v = stubs[second];
-                if u == v {
-                    continue;
-                }
-                let e = canonical_edge(u, v);
-                if safe_edges.contains(&e) || current.contains(&e) {
-                    continue;
-                }
-                used[second] = true;
-                current.push(e);
-                backtrack(stubs, used, safe_edges, current, solutions);
-                current.pop();
-                used[second] = false;
-            }
-            used[first] = false;
-        }
-        let mut used = vec![false; stubs.len()];
-        backtrack(&stubs, &mut used, safe_edges, &mut current, &mut solutions);
-        if !solutions.is_empty() {
-            return Some(solutions.remove(0));
+    let mut stubs: Vec<usize> = Vec::new();
+    for &(u, d) in &deficits {
+        for _ in 0..d {
+            stubs.push(u);
         }
     }
-    None
+    let mut solutions: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut current: Vec<(usize, usize)> = Vec::new();
+    fn backtrack(
+        stubs: &[usize],
+        used: &mut [bool],
+        safe_edges: &BTreeSet<(usize, usize)>,
+        current: &mut Vec<(usize, usize)>,
+        solutions: &mut Vec<Vec<(usize, usize)>>,
+    ) {
+        if solutions.len() > 1 {
+            return;
+        }
+        let Some(first) = used.iter().position(|&u| !u) else {
+            let mut sol = current.clone();
+            sol.sort();
+            if !solutions.contains(&sol) {
+                solutions.push(sol);
+            }
+            return;
+        };
+        used[first] = true;
+        let u = stubs[first];
+        for second in (first + 1)..stubs.len() {
+            if used[second] {
+                continue;
+            }
+            let v = stubs[second];
+            if u == v {
+                continue;
+            }
+            let e = canonical_edge(u, v);
+            if safe_edges.contains(&e) || current.contains(&e) {
+                continue;
+            }
+            used[second] = true;
+            current.push(e);
+            backtrack(stubs, used, safe_edges, current, solutions);
+            current.pop();
+            used[second] = false;
+        }
+        used[first] = false;
+    }
+    let mut used = vec![false; stubs.len()];
+    backtrack(&stubs, &mut used, safe_edges, &mut current, &mut solutions);
+    (solutions.len() == 1).then(|| solutions.remove(0))
 }
 
 /// Shortest path in the agent's known safe subgraph from `start` to any vertex in `targets`.
@@ -988,15 +1151,28 @@ fn bfs_first_port(
     None
 }
 
+fn gray_port_busy(agent: &AgentState, view: &LocalView, comm: CommModel, port: usize) -> bool {
+    match comm {
+        CommModel::Whiteboard => matches!(
+            view.board_ports.get(port),
+            Some(PortMark::GrayActive { .. } | PortMark::Active { .. })
+        ),
+        CommModel::Tokens => view.port_tokens[port] > 0,
+        CommModel::F2f => {
+            agent.f2f_active_probes.contains_key(&(view.node, port))
+                || matches!(
+                    agent.known_ports.get(&(view.node, port)),
+                    Some(PortMark::Active { .. })
+                )
+        }
+    }
+}
+
 /// Pure, hole-blind decision function for an honest agent.
 ///
 /// Inspects ONLY `agent`, `view` (local node state), and `params` (public model
 /// parameters). Never accesses hidden hole or black-link coordinates.
-pub fn decide_honest(
-    agent: &AgentState,
-    view: &LocalView,
-    params: &PublicParams,
-) -> HonestAction {
+pub fn decide_honest(agent: &AgentState, view: &LocalView, params: &PublicParams) -> HonestAction {
     // 1. Always complete Cautious Walk ProbeReturn first.
     if let AgentMode::ProbeReturn { return_port, .. } = agent.mode {
         if *view.port_available.get(return_port).unwrap_or(&false) {
@@ -1013,7 +1189,8 @@ pub fn decide_honest(
     if params.comm == CommModel::Whiteboard && params.fault_bound == 0 {
         if let Some(BoardNote::FoundHoles { holes, .. }) = &view.board_note {
             let consistent = holes.len() == params.expected_holes
-                && holes.iter().all(|h| !agent.own_safe_nodes.contains(h));
+                && (params.hole_kind_is_gray
+                    || holes.iter().all(|h| !agent.own_safe_nodes.contains(h)));
             if consistent && params.expected_black_links == 0 {
                 return HonestAction::Terminate {
                     holes: holes.clone(),
@@ -1034,76 +1211,23 @@ pub fn decide_honest(
     }
 
     // 3. Check termination from local safe knowledge.
-    if params.expected_holes > 0 {
-        if !params.hole_kind_is_gray && safe.len() == params.nodes - params.expected_holes {
-            let holes: Vec<usize> = (0..params.nodes).filter(|v| !safe.contains(v)).collect();
-            if params.expected_black_links == 0 {
-                return HonestAction::Terminate {
-                    holes,
-                    black_links: Vec::new(),
-                };
-            }
-            if let Some(bl) = deduce_black_links(
-                params.nodes,
-                params.total_edges,
-                params.expected_holes,
-                params.expected_black_links,
-                safe,
-                &agent.safe_edges,
-                &agent.known_degrees,
-            ) {
-                return HonestAction::Terminate {
-                    holes,
-                    black_links: bl,
-                };
-            }
-        } else if params.hole_kind_is_gray {
-            if agent.mode != AgentMode::GrayProbe
-                && safe.len() == params.nodes - params.expected_holes
-                && agent.suspected_gray.is_empty()
-            {
-                // In gray-hole mode, only declare the unvisited vertex(es) as the hole(s)
-                // once every incident port from all safe nodes has been checked (either Safe
-                // or Active, with at least one Active port confirming absorption).
-                let all_ports_classified = agent.known_degrees.len() == safe.len()
-                    && agent.known_degrees.iter().all(|(&u, &deg)| {
-                        (0..deg).all(|p| {
-                            matches!(
-                                agent.known_ports.get(&(u, p)),
-                                Some(PortMark::Safe | PortMark::Active { .. })
-                            )
-                        })
-                    });
-                let has_active_port = agent
-                    .known_ports
-                    .values()
-                    .any(|m| matches!(m, PortMark::Active { .. }));
-                if all_ports_classified && has_active_port {
-                    let holes: Vec<usize> =
-                        (0..params.nodes).filter(|v| !safe.contains(v)).collect();
-                    return HonestAction::Terminate {
-                        holes,
-                        black_links: Vec::new(),
-                    };
-                }
-            }
-            if agent.mode != AgentMode::GrayProbe
-                && safe.len() > params.nodes - params.expected_holes
-            {
-                return HonestAction::EnterGrayProbe;
-            }
-            if agent.suspected_gray.len() == params.expected_holes {
-                return HonestAction::Terminate {
-                    holes: agent.suspected_gray.iter().copied().collect(),
-                    black_links: Vec::new(),
-                };
-            }
+    if params.hole_kind_is_gray {
+        if params.expected_holes > 0 && agent.suspected_gray.len() == params.expected_holes {
+            return HonestAction::Terminate {
+                holes: agent.suspected_gray.iter().copied().collect(),
+                black_links: Vec::new(),
+            };
         }
-    } else if params.expected_black_links > 0 {
-        if let Some(bl) = deduce_black_links(
+    } else if params.expected_holes > 0 && safe.len() == params.nodes - params.expected_holes {
+        return HonestAction::Terminate {
+            holes: (0..params.nodes).filter(|v| !safe.contains(v)).collect(),
+            black_links: Vec::new(),
+        };
+    }
+    if params.expected_black_links > 0 && params.fault_bound == 0 {
+        if let Some(black_links) = deduce_black_links(
             params.nodes,
             params.total_edges,
-            0,
             params.expected_black_links,
             safe,
             &agent.safe_edges,
@@ -1111,131 +1235,71 @@ pub fn decide_honest(
         ) {
             return HonestAction::Terminate {
                 holes: Vec::new(),
-                black_links: bl,
+                black_links,
             };
         }
     }
 
-    // 4. GrayProbe mode: systematically cautious-probe nodes while avoiding any
-    // node already in `tentative_gray` or `suspected_gray`.
-    if agent.mode == AgentMode::GrayProbe {
-        // If we already spotted a tentative gray hole at `witness_node`, stay at (or walk
-        // back to) `witness_node` until its aging window confirms absorption or clears!
-        if !agent.tentative_gray.is_empty()
-            && agent.tentative_gray.len() + agent.suspected_gray.len() >= params.expected_holes
-        {
-            if agent.tentative_gray.values().any(|&w| w == view.node) {
-                return HonestAction::Wait;
-            }
-            let witness_nodes: BTreeSet<usize> = agent.tentative_gray.values().copied().collect();
-            let avoid_t: BTreeSet<(usize, usize)> = agent
-                .port_targets
-                .iter()
-                .filter_map(|(&(u, p), &nb)| {
-                    if agent.suspected_gray.contains(&nb)
-                        || agent.tentative_gray.contains_key(&nb)
-                    {
-                        Some((u, p))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            if let Some(first_p) = bfs_first_port(
-                view.node,
-                &witness_nodes,
-                &agent.port_targets,
-                &agent.known_degrees,
-                &avoid_t,
-                agent.id,
-            ) {
-                if *view.port_available.get(first_p).unwrap_or(&false) {
-                    return HonestAction::MoveSafe { port: first_p };
-                }
-                return HonestAction::TemporalDelay {
-                    desired_port: first_p,
-                };
-            }
+    // Once ordinary exploration stalls, re-probe verified edges to obtain
+    // independent evidence. Never use a failed probe as a navigation edge.
+    if params.hole_kind_is_gray {
+        let waiting_for_token = agent.token_seen.iter().any(|(&(u, _), &(since, _))| {
+            u == view.node
+                && view.step.saturating_sub(since)
+                    < params.temporal_bound.saturating_mul(2).saturating_add(2)
+        });
+        let waiting_for_witness = agent.f2f_active_probes.keys().any(|&(u, _)| u == view.node);
+        if waiting_for_token || (params.fault_bound == 0 && waiting_for_witness) {
             return HonestAction::Wait;
         }
+    }
 
-        let avoid: BTreeSet<(usize, usize)> = agent
+    if agent.mode == AgentMode::GrayProbe {
+        let avoid: BTreeSet<_> = agent
             .port_targets
             .iter()
-            .filter_map(|(&(u, p), &nb)| {
-                if agent.suspected_gray.contains(&nb) || agent.tentative_gray.contains_key(&nb) {
-                    Some((u, p))
-                } else {
-                    None
-                }
+            .filter_map(|(&(u, p), &v)| {
+                let blocked = agent.suspected_gray.contains(&v)
+                    || agent.gray_failed_pairs.contains(&canonical_edge(u, v))
+                    || (u == view.node && gray_port_busy(agent, view, params.comm, p));
+                blocked.then_some((u, p))
             })
             .collect();
-
-        // Only lowest-rank agent at the same node probes; co-located peers wait/witness or move.
-        let mut target_node = None;
-        for step_off in 0..params.nodes {
-            let cand = (agent.id * 2 + agent.gray_probe_cursor + step_off) % params.nodes;
-            if cand != view.node
-                && !agent.suspected_gray.contains(&cand)
-                && !agent.tentative_gray.contains_key(&cand)
+        for offset in 0..view.degree {
+            let p = (agent.id + agent.gray_probe_cursor + offset) % view.degree;
+            if agent.port_targets.contains_key(&(view.node, p))
+                && !avoid.contains(&(view.node, p))
+                && view.colocated_rank == 0
+                && (params.comm != CommModel::Tokens || agent.tokens > 0)
             {
-                target_node = Some(cand);
-                break;
-            }
-        }
-
-        if let Some(target) = target_node {
-            for p in 0..view.degree {
-                if agent.port_targets.get(&(view.node, p)) == Some(&target) {
-                    let port_busy = match params.comm {
-                        CommModel::Whiteboard => matches!(
-                            view.board_ports.get(p),
-                            Some(PortMark::GrayActive { .. } | PortMark::Active { .. })
-                        ),
-                        CommModel::Tokens => *view.port_tokens.get(p).unwrap_or(&0) > 0,
-                        CommModel::F2f => agent.f2f_active_probes.contains_key(&(view.node, p)),
-                    };
-                    if !port_busy && view.colocated_rank == 0 {
-                        if *view.port_available.get(p).unwrap_or(&false) {
-                            if params.comm != CommModel::Tokens || agent.tokens > 0 {
-                                return HonestAction::Probe {
-                                    port: p,
-                                    is_gray_probe: true,
-                                };
-                            }
-                        } else {
-                            return HonestAction::TemporalDelay { desired_port: p };
-                        }
-                    } else if !port_busy && view.colocated_rank > 0 {
-                        // Witness stays at current node while rank 0 probes!
-                        return HonestAction::Wait;
+                return if view.port_available[p] {
+                    HonestAction::Probe {
+                        port: p,
+                        is_gray_probe: true,
                     }
-                }
-            }
-            let mut neighbors_of_target: BTreeSet<usize> = BTreeSet::new();
-            for (&(u, _p), &nb) in &agent.port_targets {
-                if nb == target
-                    && !agent.suspected_gray.contains(&u)
-                    && !agent.tentative_gray.contains_key(&u)
-                {
-                    neighbors_of_target.insert(u);
-                }
-            }
-            if let Some(first_p) = bfs_first_port(
-                view.node,
-                &neighbors_of_target,
-                &agent.port_targets,
-                &agent.known_degrees,
-                &avoid,
-                agent.id,
-            ) {
-                if *view.port_available.get(first_p).unwrap_or(&false) {
-                    return HonestAction::MoveSafe { port: first_p };
-                }
-                return HonestAction::TemporalDelay {
-                    desired_port: first_p,
+                } else {
+                    HonestAction::TemporalDelay { desired_port: p }
                 };
             }
+        }
+        let origins: BTreeSet<_> = agent
+            .port_targets
+            .keys()
+            .filter_map(|&(u, p)| (u != view.node && !avoid.contains(&(u, p))).then_some(u))
+            .collect();
+        if let Some(port) = bfs_first_port(
+            view.node,
+            &origins,
+            &agent.port_targets,
+            &agent.known_degrees,
+            &avoid,
+            agent.id,
+        ) {
+            return if view.port_available[port] {
+                HonestAction::MoveSafe { port }
+            } else {
+                HonestAction::TemporalDelay { desired_port: port }
+            };
         }
         return HonestAction::Wait;
     }
@@ -1300,11 +1364,11 @@ pub fn decide_honest(
 
     // 6. In F2F mode, if this agent is currently witnessing an active partner probe
     // at `view.node`, stay at `view.node` until either partner returns or timeout fires.
-    if params.comm == CommModel::F2f {
+    if params.comm == CommModel::F2f && params.timing == Timing::Sync && params.fault_bound == 0 {
         let witnessing_here = agent
             .f2f_active_probes
             .iter()
-            .any(|(&(n, _p), &(prober, _, _))| n == view.node && prober != agent.id);
+            .any(|(&(n, _p), probe)| n == view.node && probe.by != agent.id);
         if witnessing_here {
             return HonestAction::Wait;
         }
@@ -1378,11 +1442,19 @@ pub fn decide_honest(
     }
 
     // 7b. Probe an unexplored port at current node (Cautious Walk).
-    if !unexplored_ports.is_empty() {
+    let watching_async_probe = params.comm == CommModel::F2f
+        && params.timing == Timing::Async
+        && agent.f2f_active_probes.keys().any(|&(u, _)| u == view.node);
+    if !unexplored_ports.is_empty() && !watching_async_probe {
         // In F2F mode with a co-located buddy at `view.node`:
         // Rank 0 probes port 0 while Rank >= 1 stays as witness at `view.node`!
         if params.comm == CommModel::F2f && view.colocated_count >= 2 {
-            if view.colocated_rank == 0 {
+            let prober_rank = if params.expected_black_links > 0 {
+                view.round % view.colocated_count
+            } else {
+                0
+            };
+            if view.colocated_rank == prober_rank {
                 let pick = unexplored_ports[0];
                 if *view.port_available.get(pick).unwrap_or(&false) {
                     return HonestAction::Probe {
@@ -1406,8 +1478,11 @@ pub fn decide_honest(
         }
 
         // In Whiteboard / Tokens / Solo-F2F: spread co-located agents across distinct ports.
-        if view.colocated_rank < unexplored_ports.len() {
-            let pick = unexplored_ports[view.colocated_rank];
+        if view.colocated_rank < unexplored_ports.len()
+            || (params.expected_black_links > 0
+                && view.round % view.colocated_count.max(1) == view.colocated_rank)
+        {
+            let pick = unexplored_ports[view.colocated_rank % unexplored_ports.len()];
             let can_probe = params.comm != CommModel::Tokens || agent.tokens > 0;
             if can_probe {
                 if *view.port_available.get(pick).unwrap_or(&false) {
@@ -1438,7 +1513,9 @@ pub fn decide_honest(
         }
         for p in 0..deg {
             let m = agent.known_ports.get(&(u, p)).copied();
-            if m.is_none() || matches!(m, Some(PortMark::Unexplored)) {
+            if (m.is_none() || matches!(m, Some(PortMark::Unexplored)))
+                && !agent.f2f_active_probes.contains_key(&(u, p))
+            {
                 frontier_nodes.insert(u);
                 break;
             }
@@ -1507,6 +1584,9 @@ pub fn decide_honest(
         return HonestAction::StartSync;
     }
 
+    if params.hole_kind_is_gray && params.fault_bound == 0 && !agent.port_targets.is_empty() {
+        return HonestAction::EnterGrayProbe;
+    }
     HonestAction::Wait
 }
 
@@ -1626,6 +1706,8 @@ pub struct GraphBhsSummary {
     pub placement: String,
     pub comm: &'static str,
     pub node_memory: &'static str,
+    pub node_ids: &'static str,
+    pub knowledge: GraphKnowledge,
     pub dynamics: String,
     pub hole_kind: &'static str,
     pub holes: Vec<usize>,
@@ -1648,7 +1730,18 @@ pub struct GraphBhsSummary {
     pub discovered_holes: Vec<usize>,
     pub discovered_black_links: Vec<(usize, usize)>,
     pub metrics: GraphMetrics,
+    pub dropped_events: usize,
     pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct GraphKnowledge {
+    pub n: usize,
+    pub m: usize,
+    pub k: usize,
+    pub expected_holes: usize,
+    pub expected_black_links: usize,
+    pub fault_bound: usize,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -1691,6 +1784,11 @@ pub struct GraphBhsSim {
     last_agent: Option<usize>,
     last_agent_streak: usize,
     quiescent_ticks: usize,
+    sweep_pending: u64,
+    sweep_progress: bool,
+    spanning_tree: Vec<bool>,
+    dropped_events: usize,
+    last_events: Vec<GraphEvent>,
 }
 
 impl GraphBhsSim {
@@ -1729,9 +1827,39 @@ impl GraphBhsSim {
             return Err("must specify at least one hole or black link".into());
         }
 
+        if !config.holes.is_empty() && !bl_set.is_empty() {
+            return Err("combined vertex holes and black links are unsupported".into());
+        }
+        if bl_set.len() > 4 {
+            return Err("at most 4 black links are supported".into());
+        }
         let holes: BTreeSet<usize> = config.holes.iter().copied().collect();
-        if holes.len() >= n {
+        let Some(start) = (0..n).find(|v| !holes.contains(v)) else {
             return Err("cannot have every vertex be a hole".into());
+        };
+        let mut reachable = BTreeSet::from([start]);
+        let mut pending = vec![start];
+        while let Some(u) = pending.pop() {
+            for link in &graph.adj[u] {
+                let v = link.neighbor;
+                if !holes.contains(&v)
+                    && !bl_set.contains(&canonical_edge(u, v))
+                    && reachable.insert(v)
+                {
+                    pending.push(v);
+                }
+            }
+        }
+        if reachable.len() != n - holes.len() {
+            return Err(
+                "graph must remain connected after removing vertex holes and black links".into(),
+            );
+        }
+
+        if config.effective_fault_bound()
+            < config.weak_byzantine.len() + config.strong_byzantine.len()
+        {
+            return Err("fault_bound must cover all configured Byzantine agents".into());
         }
 
         if let HoleKind::Gray {
@@ -1740,6 +1868,15 @@ impl GraphBhsSim {
             pattern,
         } = &config.hole_kind
         {
+            if config.timing == Timing::Async {
+                return Err(
+                    "gray holes require synchronous timing: asynchronous delays are unbounded"
+                        .into(),
+                );
+            }
+            if !config.crash.is_empty() {
+                return Err("gray holes cannot be combined with crash faults: a missing prober is ambiguous".into());
+            }
             if let Some(pat) = pattern {
                 if pat.is_empty() || !pat.iter().any(|&b| b) {
                     return Err(
@@ -1798,13 +1935,12 @@ impl GraphBhsSim {
                 vec![*home; config.agents]
             }
             Placement::Dispersed => {
-                let m = safe_vertices.len();
-                let mut pos = Vec::with_capacity(config.agents);
-                for i in 0..config.agents {
-                    let idx = (i * m) / config.agents.min(m).max(1);
-                    pos.push(safe_vertices[idx % m]);
+                if config.agents > safe_vertices.len() {
+                    return Err("dispersed placement requires one non-hole vertex per agent".into());
                 }
-                pos
+                (0..config.agents)
+                    .map(|i| safe_vertices[i * safe_vertices.len() / config.agents])
+                    .collect()
             }
             Placement::Explicit { positions } => {
                 if positions.len() != config.agents {
@@ -1847,15 +1983,18 @@ impl GraphBhsSim {
             })
             .collect();
 
-        let boards: Vec<Whiteboard> = (0..n)
-            .map(|u| Whiteboard::new(graph.degree(u)))
-            .collect();
+        let boards: Vec<Whiteboard> = (0..n).map(|u| Whiteboard::new(graph.degree(u))).collect();
         let port_tokens: Vec<Vec<usize>> = (0..n).map(|u| vec![0; graph.degree(u)]).collect();
         let node_tokens = vec![0; n];
 
         let rng_state = match config.policy {
             SchedulePolicy::Random { seed } => seed.wrapping_add(0x9E37_79B9_7F4A_7C15),
             _ => 1,
+        };
+
+        let spanning_tree = match config.dynamics {
+            Dynamics::OneIntervalSeeded { seed } => graph.seeded_spanning_tree(seed),
+            _ => Vec::new(),
         };
 
         let mut sim = Self {
@@ -1879,6 +2018,11 @@ impl GraphBhsSim {
             last_agent: None,
             last_agent_streak: 0,
             quiescent_ticks: 0,
+            sweep_pending: 0,
+            sweep_progress: false,
+            spanning_tree,
+            dropped_events: 0,
+            last_events: Vec::new(),
         };
 
         if sim.config.comm == CommModel::Whiteboard {
@@ -1912,20 +2056,32 @@ impl GraphBhsSim {
 
     fn next_rand(&mut self) -> u64 {
         self.rng_state = self.rng_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.rng_state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        mix_seed(self.rng_state)
     }
 
-    /// Run until Solved, Failed, Incomplete (quiescence), or `max_steps` reached.
+    fn edge_available_at(&self, edge: usize, round: usize) -> bool {
+        self.graph
+            .edge_available_with_tree(edge, round, self.config.dynamics, &self.spanning_tree)
+    }
+
+    fn edge_available(&self, edge: usize) -> bool {
+        self.edge_available_at(edge, self.rounds)
+    }
+
+    fn record(&mut self, event: GraphEvent) {
+        self.last_events.push(event.clone());
+        if self.events.len() < MAX_GRAPH_EVENTS {
+            self.events.push(event);
+        } else {
+            self.dropped_events += 1;
+        }
+    }
+
+    /// Run until Solved, Failed, Incomplete (quiescence), or the step limit.
     pub fn run(&mut self, max_steps: usize) -> GraphOutcome {
+        let max_steps = max_steps.min(MAX_GRAPH_STEPS);
         while self.outcome == GraphOutcome::Running && self.step < max_steps {
-            match self.config.timing {
-                Timing::Sync => self.step_sync(),
-                Timing::Async => self.step_async(),
-            }
-            self.evaluate_outcome();
+            self.step_once();
         }
         if self.outcome == GraphOutcome::Running {
             self.outcome = GraphOutcome::Incomplete;
@@ -1945,7 +2101,7 @@ impl GraphBhsSim {
                         node,
                         step: self.step,
                     });
-                    self.events.push(GraphEvent::Crashed {
+                    self.record(GraphEvent::Crashed {
                         step: self.step,
                         agent: id,
                         node,
@@ -1955,26 +2111,21 @@ impl GraphBhsSim {
         }
     }
 
-    fn f2f_witness_timeout(&self) -> usize {
-        match self.config.timing {
-            Timing::Sync => 2 * self.config.dynamics.period_bound() + 2,
-            Timing::Async => (self.agents.len() * 3).max(6) * self.config.dynamics.period_bound() + 2,
-        }
+    fn probe_timeout(&self) -> usize {
+        self.config
+            .dynamics
+            .period_bound()
+            .saturating_mul(2)
+            .saturating_add(2)
     }
 
-    fn gray_aging_timeout(&self) -> usize {
-        match self.config.timing {
-            Timing::Sync => 2 * self.config.dynamics.period_bound() + 2,
-            Timing::Async => (self.agents.len() * 3).max(6) * self.config.dynamics.period_bound() + 4,
-        }
-    }
-
-    /// Co-located F2F knowledge exchange at `node` (used in F2f and Tokens modes).
+    /// Co-located communication is attributed to claimed IDs. A strong
+    /// Byzantine sender can present the same forged fact under multiple IDs.
     fn exchange_f2f_at(&mut self, node: usize) {
         if self.config.comm == CommModel::Whiteboard {
             return;
         }
-        let present: Vec<usize> = self
+        let present: Vec<_> = self
             .agents
             .iter()
             .filter(|a| a.alive && !a.crashed && a.node == node)
@@ -1984,137 +2135,95 @@ impl GraphBhsSim {
             return;
         }
 
+        let mut votes = BTreeMap::<MemoryFact, BTreeSet<usize>>::new();
         let fault_bound = self.config.effective_fault_bound();
-        let mut merged_safe: BTreeSet<usize> = BTreeSet::new();
-        let mut merged_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
-        let mut merged_targets: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-        let mut merged_degs: BTreeMap<usize, usize> = BTreeMap::new();
-        let mut merged_ports: BTreeMap<(usize, usize), PortMark> = BTreeMap::new();
-        let mut merged_f2f_active: BTreeMap<(usize, usize), (usize, Option<usize>, usize)> =
-            BTreeMap::new();
-        let mut merged_gray: BTreeSet<usize> = BTreeSet::new();
-        let mut merged_tentative: BTreeMap<usize, usize> = BTreeMap::new();
-        let mut found_holes: Option<Vec<usize>> = None;
-        let mut found_bl: Option<Vec<(usize, usize)>> = None;
-
+        let mut lies = Vec::new();
         for &id in &present {
-            let a = &self.agents[id];
-            if a.is_byzantine() {
-                self.metrics.byzantine_lies += 1;
-                let forged = if a.role == FaultRole::StrongByzantine {
+            let agent = &self.agents[id];
+            if agent.is_byzantine() {
+                let fake_node = (node + 1) % self.graph.nodes;
+                let votes = votes.entry(MemoryFact::Visited(fake_node)).or_default();
+                votes.insert(id);
+                let forged = (agent.role == FaultRole::StrongByzantine)
+                    .then_some((id + 1) % self.agents.len());
+                if let Some(by) = forged {
+                    votes.insert(by);
                     self.metrics.forged_id_events += 1;
-                    Some((id + 1) % self.agents.len())
-                } else {
-                    None
-                };
-                self.events.push(GraphEvent::ByzantineAction {
-                    step: self.step,
-                    agent: id,
-                    forged_id: forged,
-                    node,
-                    detail: "f2f_false_claim".into(),
-                });
-                continue;
-            }
-            merged_safe.extend(&a.safe_nodes);
-            merged_edges.extend(&a.safe_edges);
-            for (&k, &v) in &a.port_targets {
-                merged_targets.insert(k, v);
-            }
-            for (&k, &v) in &a.known_degrees {
-                merged_degs.insert(k, v);
-            }
-            for (&k, &m) in &a.known_ports {
-                let entry = merged_ports.entry(k).or_insert(PortMark::Unexplored);
-                if matches!(m, PortMark::Safe)
-                    || (matches!(m, PortMark::Active { .. } | PortMark::GrayActive { .. })
-                        && !matches!(*entry, PortMark::Safe))
-                {
-                    *entry = m;
+                }
+                lies.push((id, forged));
+            } else {
+                for fact in agent.shared_facts() {
+                    votes.entry(fact).or_default().insert(id);
                 }
             }
-            for (&k, &v) in &a.f2f_active_probes {
-                merged_f2f_active.insert(k, v);
-            }
-            merged_gray.extend(&a.suspected_gray);
-            for (&k, &v) in &a.tentative_gray {
-                merged_tentative.insert(k, v);
-            }
-            if found_holes.is_none() {
-                found_holes = a.known_holes.clone();
-            }
-            if found_bl.is_none() {
-                found_bl = a.known_black_links.clone();
-            }
         }
+        for (agent, forged_id) in lies {
+            self.metrics.byzantine_lies += 1;
+            self.record(GraphEvent::ByzantineAction {
+                step: self.step,
+                agent,
+                forged_id,
+                node,
+                detail: "f2f_false_visit".into(),
+            });
+        }
+        let trusted: Vec<_> = votes
+            .into_iter()
+            .filter_map(|(fact, ids)| (ids.len() > fault_bound).then_some(fact))
+            .collect();
 
-        // Remove any f2f_active_probes for ports that are now confirmed Safe.
-        merged_f2f_active.retain(|k, _| !matches!(merged_ports.get(k), Some(PortMark::Safe)));
-
+        let expected_holes = self.holes.len();
+        let expected_links = self.black_links.len();
+        let gray = self.config.hole_kind.is_gray();
         let mut changed = false;
-        for &id in &present {
-            if !self.agents[id].is_honest() {
+        for id in present.iter().copied() {
+            let a = &mut self.agents[id];
+            if a.is_byzantine() {
                 continue;
             }
-            let a = &mut self.agents[id];
-            let prev_len = a.safe_nodes.len()
-                + a.safe_edges.len()
-                + a.known_ports.len()
-                + a.suspected_gray.len();
-            if fault_bound == 0 {
-                a.safe_nodes.extend(&merged_safe);
-            }
-            a.safe_edges.extend(&merged_edges);
-            for (&k, &v) in &merged_targets {
-                a.port_targets.insert(k, v);
-            }
-            for (&k, &v) in &merged_degs {
-                a.known_degrees.insert(k, v);
-            }
-            for (&k, &m) in &merged_ports {
-                let entry = a.known_ports.entry(k).or_insert(PortMark::Unexplored);
-                if matches!(m, PortMark::Safe)
-                    || (matches!(m, PortMark::Active { .. } | PortMark::GrayActive { .. })
-                        && !matches!(*entry, PortMark::Safe))
-                {
-                    *entry = m;
-                }
-            }
-            a.f2f_active_probes = merged_f2f_active.clone();
-            a.suspected_gray.extend(&merged_gray);
-            for (&k, &v) in &merged_tentative {
-                a.tentative_gray.insert(k, v);
-            }
-            if fault_bound == 0 {
-                if let Some(ref fh) = found_holes {
-                    if a.known_holes.is_none()
-                        && fh.iter().all(|h| !a.own_safe_nodes.contains(h))
-                    {
-                        a.known_holes = Some(fh.clone());
-                        a.mode = AgentMode::Done;
+            for fact in &trusted {
+                changed |= match fact {
+                    MemoryFact::Visited(v) => a.safe_nodes.insert(*v),
+                    MemoryFact::Edge(edge) => a.safe_edges.insert(*edge),
+                    MemoryFact::Degree(u, degree) => {
+                        a.known_degrees.insert(*u, *degree) != Some(*degree)
                     }
-                }
-                if let Some(ref fbl) = found_bl {
-                    if a.known_black_links.is_none()
-                        && fbl.iter().all(|e| !a.safe_edges.contains(e))
-                    {
-                        a.known_black_links = Some(fbl.clone());
-                        a.mode = AgentMode::Done;
+                    MemoryFact::Target(key, target) => {
+                        a.port_targets.insert(*key, *target) != Some(*target)
                     }
-                }
+                    MemoryFact::Returned(key) => {
+                        if !gray {
+                            a.f2f_active_probes.remove(key);
+                        }
+                        a.known_ports.insert(*key, PortMark::Safe) != Some(PortMark::Safe)
+                    }
+                    MemoryFact::GrayFailure(pair) if fault_bound == 0 => {
+                        a.gray_failed_pairs.insert(*pair)
+                    }
+                    MemoryFact::Answer(holes, links)
+                        if fault_bound == 0
+                            && a.mode != AgentMode::Done
+                            && !matches!(a.mode, AgentMode::ProbeReturn { .. })
+                            && holes.len() == expected_holes
+                            && links.len() == expected_links
+                            && (gray || holes.iter().all(|h| !a.own_safe_nodes.contains(h)))
+                            && links.iter().all(|e| !a.safe_edges.contains(e)) =>
+                    {
+                        a.known_holes = Some(holes.clone());
+                        a.known_black_links = Some(links.clone());
+                        a.mode = AgentMode::Done;
+                        true
+                    }
+                    _ => false,
+                };
             }
-            let new_len = a.safe_nodes.len()
-                + a.safe_edges.len()
-                + a.known_ports.len()
-                + a.suspected_gray.len();
-            if new_len > prev_len {
-                changed = true;
+            if gray {
+                a.refresh_gray_evidence(expected_holes);
             }
         }
-
         if changed || self.config.comm == CommModel::F2f {
             self.metrics.f2f_exchanges += 1;
-            self.events.push(GraphEvent::F2fExchange {
+            self.record(GraphEvent::F2fExchange {
                 step: self.step,
                 node,
                 agents: present,
@@ -2122,161 +2231,141 @@ impl GraphBhsSim {
         }
     }
 
-    /// Synchronize an honest agent's local memory with the current node's whiteboard (Whiteboard mode only).
+    /// Synchronize an honest agent's local memory with the current node's whiteboard.
     fn read_whiteboard(&mut self, agent_id: usize) {
         if self.config.comm != CommModel::Whiteboard {
             return;
         }
         let u = self.agents[agent_id].node;
         let fault_bound = self.config.effective_fault_bound();
-        let gray_wait = self.gray_aging_timeout();
+        let gray_wait = self.probe_timeout();
         let step = self.step;
-
         let board = &self.boards[u];
         let a = &mut self.agents[agent_id];
         if a.mode == AgentMode::SyncSafe {
             a.sync_visited.insert(u);
         }
-        if fault_bound == 0 {
-            let prev_safe = a.safe_nodes.len() + a.safe_edges.len();
-            a.safe_nodes.extend(&board.safe_nodes);
-            a.safe_edges.extend(&board.safe_edges);
-            for (&k, &v) in &board.known_degrees {
-                a.known_degrees.insert(k, v);
-            }
-            for (&k, &v) in &board.known_port_targets {
-                a.port_targets.insert(k, v);
-            }
-            if a.safe_nodes.len() + a.safe_edges.len() > prev_safe {
-                a.stale_resync_done = false;
-            }
+        if fault_bound != 0 {
+            return;
+        }
+        let prev_knowledge = a.safe_nodes.len() + a.safe_edges.len() + a.gray_failed_pairs.len();
+        a.safe_nodes.extend(&board.safe_nodes);
+        a.safe_edges.extend(&board.safe_edges);
+        a.known_degrees.extend(&board.known_degrees);
+        a.port_targets.extend(&board.known_port_targets);
+        a.gray_failed_pairs.extend(&board.gray_failed_pairs);
+        if a.safe_nodes.len() + a.safe_edges.len() + a.gray_failed_pairs.len() > prev_knowledge {
+            a.stale_resync_done = false;
         }
         for (p, &mark) in board.ports.iter().enumerate() {
             match mark {
-                PortMark::Safe if fault_bound == 0 => {
-                    if let Some(&nb) = a.port_targets.get(&(u, p)) {
-                        a.tentative_gray.remove(&nb);
-                    }
+                PortMark::Safe => {
                     if matches!(
                         a.known_ports.get(&(u, p)),
                         Some(PortMark::Active { .. } | PortMark::GrayActive { .. })
                     ) {
-                        // Clear stale local Active mark now that partner returned safely!
+                        a.known_ports.remove(&(u, p));
                         a.stale_resync_done = false;
-                        if a.port_targets.contains_key(&(u, p)) {
-                            a.known_ports.insert((u, p), PortMark::Safe);
-                        } else {
-                            a.known_ports.remove(&(u, p));
-                        }
-                    } else if a.port_targets.contains_key(&(u, p)) {
+                    }
+                    if a.port_targets.contains_key(&(u, p)) {
                         a.known_ports.insert((u, p), PortMark::Safe);
                     }
                 }
-                PortMark::Active { .. } if fault_bound == 0 => {
+                PortMark::Active { .. } => {
                     a.known_ports.insert((u, p), mark);
                 }
                 PortMark::GrayActive {
                     by,
+                    origin,
                     target,
                     at_step,
                 } => {
-                    if by != agent_id {
-                        a.tentative_gray.insert(target, u);
-                        if step.saturating_sub(at_step) >= gray_wait {
-                            a.suspected_gray.insert(target);
+                    a.known_ports.insert((u, p), mark);
+                    if by != agent_id && step.saturating_sub(at_step) >= gray_wait {
+                        if let Some(target) =
+                            target.or_else(|| a.port_targets.get(&(u, p)).copied())
+                        {
+                            a.gray_failed_pairs.insert(canonical_edge(origin, target));
                         }
                     }
                 }
-                _ => {}
+                PortMark::Unexplored => {}
             }
+        }
+        if self.config.hole_kind.is_gray() {
+            a.refresh_gray_evidence(self.holes.len());
         }
     }
 
-    /// Observe port tokens at current node (Tokens mode only) to keep `known_ports` accurate.
+    /// Time a continuously observed caution token using only local port observations.
     fn observe_tokens(&mut self, agent_id: usize) {
         if self.config.comm != CommModel::Tokens {
             return;
         }
         let u = self.agents[agent_id].node;
-        let deg = self.graph.degree(u);
-        let is_gray = self.config.hole_kind.is_gray();
-        for p in 0..deg {
-            if self.port_tokens[u][p] > 0 {
-                // Record token-marked port as Active in local memory so BFS won't cross or bounce to it.
-                if is_gray
-                    || !matches!(
-                        self.agents[agent_id].known_ports.get(&(u, p)),
-                        Some(PortMark::Safe)
-                    )
-                {
-                    self.agents[agent_id]
-                        .known_ports
+        let gray = self.config.hole_kind.is_gray() && self.config.effective_fault_bound() == 0;
+        let timeout = self.probe_timeout();
+        let a = &mut self.agents[agent_id];
+        for (p, &count) in self.port_tokens[u].iter().enumerate() {
+            if count > 0 {
+                if gray || !matches!(a.known_ports.get(&(u, p)), Some(PortMark::Safe)) {
+                    a.known_ports
                         .insert((u, p), PortMark::Active { by: usize::MAX });
                 }
-                // In gray-hole mode, a caution token on a previously traversed edge signals
-                // an absorbed partner (unless a live agent is actively returning to (u, p)).
-                if is_gray {
-                    if let Some(&target) = self.agents[agent_id].port_targets.get(&(u, p)) {
-                        self.agents[agent_id].tentative_gray.insert(target, u);
-                        let active_returner = self.agents.iter().any(|other| {
-                            other.alive
-                                && matches!(
-                                    other.mode,
-                                    AgentMode::ProbeReturn {
-                                        from_node,
-                                        probed_port,
-                                        ..
-                                    } if from_node == u && probed_port == p
-                                )
-                        });
-                        if !active_returner {
-                            self.agents[agent_id].suspected_gray.insert(target);
+                if gray {
+                    let (since, last) =
+                        a.token_seen.entry((u, p)).or_insert((self.step, self.step));
+                    if self.step.saturating_sub(*last) > 1 {
+                        *since = self.step;
+                    }
+                    *last = self.step;
+                    if self.step.saturating_sub(*since) >= timeout {
+                        if let Some(&target) = a.port_targets.get(&(u, p)) {
+                            a.gray_failed_pairs.insert(canonical_edge(u, target));
                         }
                     }
                 }
             } else {
-                if let Some(&nb) = self.agents[agent_id].port_targets.get(&(u, p)) {
-                    self.agents[agent_id].tentative_gray.remove(&nb);
-                }
-                if matches!(
-                    self.agents[agent_id].known_ports.get(&(u, p)),
-                    Some(PortMark::Active { .. })
-                ) {
-                    // Token was picked up by returning partner -> port is open again!
-                    self.agents[agent_id].known_ports.remove(&(u, p));
+                a.token_seen.remove(&(u, p));
+                if matches!(a.known_ports.get(&(u, p)), Some(PortMark::Active { .. })) {
+                    a.known_ports.remove(&(u, p));
                 }
             }
+        }
+        if gray {
+            a.refresh_gray_evidence(self.holes.len());
         }
     }
 
-    /// Age out timed-out F2F active probes (confirming prober did not return -> port dangerous!).
+    /// Only synchronous witnesses have a return deadline.
     fn check_f2f_timeouts(&mut self, agent_id: usize) {
-        if self.config.comm != CommModel::F2f {
+        if self.config.comm != CommModel::F2f
+            || self.config.timing != Timing::Sync
+            || self.config.effective_fault_bound() != 0
+        {
             return;
         }
-        let wait_bound = self.f2f_witness_timeout();
-        let step = self.step;
-        let expired: Vec<((usize, usize), usize, Option<usize>)> = self.agents[agent_id]
-            .f2f_active_probes
-            .iter()
-            .filter_map(|(&k, &(prober, target_opt, started))| {
-                if prober != agent_id && step.saturating_sub(started) >= wait_bound {
-                    Some((k, prober, target_opt))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for (k, prober, target_opt) in expired {
-            self.agents[agent_id].f2f_active_probes.remove(&k);
-            self.agents[agent_id]
-                .known_ports
-                .insert(k, PortMark::Active { by: prober });
-            if self.agents[agent_id].mode == AgentMode::GrayProbe {
-                if let Some(t) = target_opt {
-                    self.agents[agent_id].suspected_gray.insert(t);
+        let wait_bound = self.probe_timeout();
+        let gray = self.config.hole_kind.is_gray();
+        let a = &mut self.agents[agent_id];
+        a.f2f_active_probes.retain(|&(origin, port), probe| {
+            if origin != a.node || self.step.saturating_sub(probe.started) < wait_bound {
+                return true;
+            }
+            a.known_ports
+                .insert((origin, port), PortMark::Active { by: probe.by });
+            if gray {
+                if let Some(target) = probe
+                    .target
+                    .or_else(|| a.port_targets.get(&(origin, port)).copied())
+                {
+                    a.gray_failed_pairs.insert(canonical_edge(origin, target));
                 }
             }
+            false
+        });
+        if gray {
+            a.refresh_gray_evidence(self.holes.len());
         }
     }
 
@@ -2287,16 +2376,23 @@ impl GraphBhsSim {
         let u = self.agents[agent_id].node;
         let a = &self.agents[agent_id];
         let board = &mut self.boards[u];
-        let before = board.safe_nodes.len() + board.safe_edges.len() + board.known_degrees.len();
+        let before = board.safe_nodes.len()
+            + board.safe_edges.len()
+            + board.known_degrees.len()
+            + board.gray_failed_pairs.len();
         board.safe_nodes.extend(&a.safe_nodes);
         board.safe_edges.extend(&a.safe_edges);
+        board.gray_failed_pairs.extend(&a.gray_failed_pairs);
         for (&k, &v) in &a.known_degrees {
             board.known_degrees.insert(k, v);
         }
         for (&k, &v) in &a.port_targets {
             board.known_port_targets.insert(k, v);
         }
-        let after = board.safe_nodes.len() + board.safe_edges.len() + board.known_degrees.len();
+        let after = board.safe_nodes.len()
+            + board.safe_edges.len()
+            + board.known_degrees.len()
+            + board.gray_failed_pairs.len();
         if after > before {
             board.version += 1;
             self.metrics.whiteboard_writes += 1;
@@ -2314,7 +2410,7 @@ impl GraphBhsSim {
         let port_available = (0..deg)
             .map(|p| {
                 let eid = self.graph.adj[u][p].edge_id;
-                self.graph.edge_available(eid, self.step, self.config.dynamics)
+                self.edge_available(eid)
             })
             .collect();
         let (board_ports, board_note) = if self.config.comm == CommModel::Whiteboard {
@@ -2337,10 +2433,11 @@ impl GraphBhsSim {
             colocated_rank,
             colocated_count,
             step: self.step,
+            round: self.rounds,
         }
     }
 
-    fn execute_byzantine(&mut self, id: usize) -> bool {
+    fn execute_byzantine(&mut self, id: usize) {
         let role = self.agents[id].role;
         let u = self.agents[id].node;
         let deg = self.graph.degree(u);
@@ -2375,7 +2472,7 @@ impl GraphBhsSim {
                 self.boards[u].version += 1;
                 self.metrics.whiteboard_writes += 1;
                 self.metrics.byzantine_lies += 1;
-                self.events.push(GraphEvent::ByzantineAction {
+                self.record(GraphEvent::ByzantineAction {
                     step: self.step,
                     agent: id,
                     forged_id,
@@ -2395,7 +2492,7 @@ impl GraphBhsSim {
                         self.agents[id].tokens += 1;
                         self.metrics.token_pickups += 1;
                         self.metrics.byzantine_lies += 1;
-                        self.events.push(GraphEvent::ByzantineAction {
+                        self.record(GraphEvent::ByzantineAction {
                             step: self.step,
                             agent: id,
                             forged_id,
@@ -2412,7 +2509,7 @@ impl GraphBhsSim {
                     self.agents[id].tokens -= 1;
                     self.metrics.token_placements += 1;
                     self.metrics.byzantine_lies += 1;
-                    self.events.push(GraphEvent::ByzantineAction {
+                    self.record(GraphEvent::ByzantineAction {
                         step: self.step,
                         agent: id,
                         forged_id,
@@ -2427,7 +2524,7 @@ impl GraphBhsSim {
         }
 
         if deg == 0 {
-            return false;
+            return;
         }
         let start_p = if is_strong {
             self.metrics.arbitrary_moves += 1;
@@ -2437,8 +2534,7 @@ impl GraphBhsSim {
         };
         let chosen_port = (0..deg).map(|off| (start_p + off) % deg).find(|&p| {
             let link = self.graph.adj[u][p];
-            self.graph
-                .edge_available(link.edge_id, self.step, self.config.dynamics)
+            self.edge_available(link.edge_id)
                 && !self.holes.contains(&link.neighbor)
                 && !self.black_links.contains(&canonical_edge(u, link.neighbor))
         });
@@ -2447,21 +2543,18 @@ impl GraphBhsSim {
             let link = self.graph.adj[u][p];
             self.agents[id].node = link.neighbor;
             self.agents[id].moves += 1;
-            self.events.push(GraphEvent::MoveSafe {
+            self.record(GraphEvent::MoveSafe {
                 step: self.step,
                 agent: id,
                 from: u,
                 to: link.neighbor,
                 port: p,
             });
-            true
-        } else {
-            false
         }
     }
 
-    /// Execute one honest agent's chosen action. Returns `(made_progress, was_temporal_delay)`.
-    fn apply_honest_action(&mut self, id: usize, action: HonestAction) -> (bool, bool) {
+    /// Execute an honest action and report progress for quiescence detection.
+    fn apply_honest_action(&mut self, id: usize, action: HonestAction) -> bool {
         let u = self.agents[id].node;
         match action {
             HonestAction::Terminate { holes, black_links } => {
@@ -2484,18 +2577,18 @@ impl GraphBhsSim {
                     self.boards[u].version += 1;
                     self.metrics.whiteboard_writes += 1;
                 }
-                self.events.push(GraphEvent::Terminated {
+                self.record(GraphEvent::Terminated {
                     step: self.step,
                     agent: id,
                     holes,
                     black_links,
                 });
-                (true, false)
+                true
             }
             HonestAction::EnterGrayProbe => {
                 self.agents[id].mode = AgentMode::GrayProbe;
                 self.agents[id].wait_streak = 0;
-                (true, false)
+                true
             }
             HonestAction::StartSync => {
                 self.agents[id].mode = AgentMode::SyncSafe;
@@ -2503,7 +2596,7 @@ impl GraphBhsSim {
                 self.agents[id].sync_visited.insert(u);
                 self.agents[id].stale_resync_done = true;
                 self.agents[id].wait_streak = 0;
-                (true, false)
+                true
             }
             HonestAction::FinishSync => {
                 let target_safe = self.graph.nodes.saturating_sub(self.holes.len());
@@ -2512,21 +2605,21 @@ impl GraphBhsSim {
                 self.agents[id].sync_visited.clear();
                 self.agents[id].mode = AgentMode::Explore;
                 self.agents[id].wait_streak = 0;
-                (true, false)
+                true
             }
             HonestAction::TemporalDelay { desired_port } => {
                 self.metrics.temporal_delays += 1;
-                self.events.push(GraphEvent::TemporalDelay {
+                self.record(GraphEvent::TemporalDelay {
                     step: self.step,
                     agent: id,
                     node: u,
                     port: desired_port,
                 });
-                (false, true)
+                false
             }
             HonestAction::Wait => {
                 self.agents[id].wait_streak += 1;
-                (false, false)
+                false
             }
             HonestAction::Probe {
                 port,
@@ -2534,42 +2627,48 @@ impl GraphBhsSim {
             } => {
                 self.agents[id].wait_streak = 0;
                 let link = self.graph.adj[u][port];
-                if !self
-                    .graph
-                    .edge_available(link.edge_id, self.step, self.config.dynamics)
-                {
+                if !self.edge_available(link.edge_id) {
                     self.metrics.temporal_delays += 1;
-                    self.events.push(GraphEvent::TemporalDelay {
+                    self.record(GraphEvent::TemporalDelay {
                         step: self.step,
                         agent: id,
                         node: u,
                         port,
                     });
-                    return (false, true);
+                    return false;
                 }
 
                 let known_target = self.agents[id].port_targets.get(&(u, port)).copied();
                 match self.config.comm {
                     CommModel::Whiteboard => {
-                        if is_gray_probe {
-                            let tgt = known_target.unwrap_or(link.neighbor);
-                            self.boards[u].ports[port] = PortMark::GrayActive {
-                                by: id,
-                                target: tgt,
-                                at_step: self.step,
-                            };
-                        } else {
-                            self.boards[u].ports[port] = PortMark::Active { by: id };
+                        if matches!(
+                            self.boards[u].ports[port],
+                            PortMark::Active { .. } | PortMark::GrayActive { .. }
+                        ) {
+                            return false;
                         }
+                        self.boards[u].ports[port] = if self.config.hole_kind.is_gray() {
+                            PortMark::GrayActive {
+                                by: id,
+                                origin: u,
+                                target: known_target,
+                                at_step: self.step,
+                            }
+                        } else {
+                            PortMark::Active { by: id }
+                        };
                         self.boards[u].version += 1;
                         self.metrics.whiteboard_writes += 1;
                     }
                     CommModel::Tokens => {
-                        if self.agents[id].tokens > 0 {
+                        if self.port_tokens[u][port] > 0 || self.agents[id].tokens == 0 {
+                            return false;
+                        }
+                        {
                             self.agents[id].tokens -= 1;
                             self.port_tokens[u][port] += 1;
                             self.metrics.token_placements += 1;
-                            self.events.push(GraphEvent::TokenPlaced {
+                            self.record(GraphEvent::TokenPlaced {
                                 step: self.step,
                                 agent: id,
                                 node: u,
@@ -2585,15 +2684,20 @@ impl GraphBhsSim {
                                 && self.agents[other].is_honest()
                                 && self.agents[other].node == u
                             {
-                                self.agents[other]
-                                    .f2f_active_probes
-                                    .insert((u, port), (id, known_target, self.step));
+                                self.agents[other].f2f_active_probes.insert(
+                                    (u, port),
+                                    WitnessedProbe {
+                                        by: id,
+                                        target: known_target,
+                                        started: self.step,
+                                    },
+                                );
                             }
                         }
                     }
                 }
 
-                self.events.push(GraphEvent::ProbeStart {
+                self.record(GraphEvent::ProbeStart {
                     step: self.step,
                     agent: id,
                     from: u,
@@ -2602,6 +2706,9 @@ impl GraphBhsSim {
                 });
                 self.agents[id].moves += 1;
 
+                if self.config.hole_kind.is_gray() {
+                    self.agents[id].f2f_active_probes.clear();
+                }
                 let edge = canonical_edge(u, link.neighbor);
                 if self.black_links.contains(&edge) {
                     self.metrics.black_link_absorptions += 1;
@@ -2611,12 +2718,12 @@ impl GraphBhsSim {
                     };
                     self.agents[id].alive = false;
                     self.agents[id].death_cause = Some(cause);
-                    self.events.push(GraphEvent::Destroyed {
+                    self.record(GraphEvent::Destroyed {
                         step: self.step,
                         agent: id,
                         cause,
                     });
-                    return (true, false);
+                    return true;
                 }
 
                 let v = link.neighbor;
@@ -2634,15 +2741,15 @@ impl GraphBhsSim {
                         self.agents[id].node = v;
                         self.agents[id].alive = false;
                         self.agents[id].death_cause = Some(cause);
-                        self.events.push(GraphEvent::Destroyed {
+                        self.record(GraphEvent::Destroyed {
                             step: self.step,
                             agent: id,
                             cause,
                         });
-                        return (true, false);
+                        return true;
                     } else {
                         self.metrics.gray_hole_passes += 1;
-                        self.events.push(GraphEvent::GrayHolePass {
+                        self.record(GraphEvent::GrayHolePass {
                             step: self.step,
                             agent: id,
                             node: v,
@@ -2657,7 +2764,9 @@ impl GraphBhsSim {
                 self.agents[id].node = v;
                 self.agents[id].own_safe_nodes.insert(v);
                 self.agents[id].safe_edges.insert(edge);
-                self.agents[id].known_degrees.insert(v, self.graph.degree(v));
+                self.agents[id]
+                    .known_degrees
+                    .insert(v, self.graph.degree(v));
                 self.agents[id].port_targets.insert((u, port), v);
                 self.agents[id]
                     .port_targets
@@ -2675,7 +2784,9 @@ impl GraphBhsSim {
                     is_gray_probe,
                 };
                 if self.config.comm == CommModel::Whiteboard {
-                    self.boards[v].ports[link.reverse_port] = PortMark::Safe;
+                    if self.boards[v].ports[link.reverse_port] == PortMark::Unexplored {
+                        self.boards[v].ports[link.reverse_port] = PortMark::Safe;
+                    }
                     self.boards[v].safe_nodes.insert(v);
                     self.boards[v].safe_edges.insert(edge);
                     self.boards[v].known_degrees.insert(v, self.graph.degree(v));
@@ -2688,7 +2799,7 @@ impl GraphBhsSim {
                 } else {
                     self.exchange_f2f_at(v);
                 }
-                (true, false)
+                true
             }
             HonestAction::ProbeReturn { port } => {
                 self.agents[id].wait_streak = 0;
@@ -2699,21 +2810,21 @@ impl GraphBhsSim {
                         is_gray_probe,
                         ..
                     } => (from_node, probed_port, is_gray_probe),
-                    _ => return (false, false),
+                    _ => return false,
                 };
                 let link = self.graph.adj[u][port];
-                if !self
-                    .graph
-                    .edge_available(link.edge_id, self.step, self.config.dynamics)
-                {
+                if !self.edge_available(link.edge_id) {
                     self.metrics.temporal_delays += 1;
-                    self.events.push(GraphEvent::TemporalDelay {
+                    self.record(GraphEvent::TemporalDelay {
                         step: self.step,
                         agent: id,
                         node: u,
                         port,
                     });
-                    return (false, true);
+                    return false;
+                }
+                if self.config.hole_kind.is_gray() {
+                    self.agents[id].f2f_active_probes.clear();
                 }
                 self.agents[id].moves += 1;
                 let edge = canonical_edge(u, from_node);
@@ -2725,12 +2836,12 @@ impl GraphBhsSim {
                     };
                     self.agents[id].alive = false;
                     self.agents[id].death_cause = Some(cause);
-                    self.events.push(GraphEvent::Destroyed {
+                    self.record(GraphEvent::Destroyed {
                         step: self.step,
                         agent: id,
                         cause,
                     });
-                    return (true, false);
+                    return true;
                 }
                 if self.holes.contains(&from_node) && self.config.hole_kind.is_active_at(self.step)
                 {
@@ -2746,12 +2857,12 @@ impl GraphBhsSim {
                     self.agents[id].node = from_node;
                     self.agents[id].alive = false;
                     self.agents[id].death_cause = Some(cause);
-                    self.events.push(GraphEvent::Destroyed {
+                    self.record(GraphEvent::Destroyed {
                         step: self.step,
                         agent: id,
                         cause,
                     });
-                    return (true, false);
+                    return true;
                 }
 
                 self.agents[id].node = from_node;
@@ -2791,7 +2902,7 @@ impl GraphBhsSim {
                             self.port_tokens[from_node][probed_port] -= 1;
                             self.agents[id].tokens += 1;
                             self.metrics.token_pickups += 1;
-                            self.events.push(GraphEvent::TokenPicked {
+                            self.record(GraphEvent::TokenPicked {
                                 step: self.step,
                                 agent: id,
                                 node: from_node,
@@ -2809,32 +2920,32 @@ impl GraphBhsSim {
                         self.exchange_f2f_at(from_node);
                     }
                 }
-                self.events.push(GraphEvent::ProbeReturnComplete {
+                self.record(GraphEvent::ProbeReturnComplete {
                     step: self.step,
                     agent: id,
                     from: u,
                     to: from_node,
                     safe_port: probed_port,
                 });
-                (true, false)
+                true
             }
             HonestAction::MoveSafe { port } => {
                 self.agents[id].wait_streak = 0;
                 let link = self.graph.adj[u][port];
-                if !self
-                    .graph
-                    .edge_available(link.edge_id, self.step, self.config.dynamics)
-                {
+                if !self.edge_available(link.edge_id) {
                     self.metrics.temporal_delays += 1;
-                    self.events.push(GraphEvent::TemporalDelay {
+                    self.record(GraphEvent::TemporalDelay {
                         step: self.step,
                         agent: id,
                         node: u,
                         port,
                     });
-                    return (false, true);
+                    return false;
                 }
 
+                if self.config.hole_kind.is_gray() {
+                    self.agents[id].f2f_active_probes.clear();
+                }
                 self.agents[id].moves += 1;
                 let v = link.neighbor;
                 let edge = canonical_edge(u, v);
@@ -2844,12 +2955,12 @@ impl GraphBhsSim {
                     let cause = DeathCause::BlackLink { from: u, to: v };
                     self.agents[id].alive = false;
                     self.agents[id].death_cause = Some(cause);
-                    self.events.push(GraphEvent::Destroyed {
+                    self.record(GraphEvent::Destroyed {
                         step: self.step,
                         agent: id,
                         cause,
                     });
-                    return (true, false);
+                    return true;
                 }
                 if self.holes.contains(&v) {
                     if self.config.hole_kind.is_active_at(self.step) {
@@ -2865,15 +2976,15 @@ impl GraphBhsSim {
                         self.agents[id].node = v;
                         self.agents[id].alive = false;
                         self.agents[id].death_cause = Some(cause);
-                        self.events.push(GraphEvent::Destroyed {
+                        self.record(GraphEvent::Destroyed {
                             step: self.step,
                             agent: id,
                             cause,
                         });
-                        return (true, false);
+                        return true;
                     } else {
                         self.metrics.gray_hole_passes += 1;
-                        self.events.push(GraphEvent::GrayHolePass {
+                        self.record(GraphEvent::GrayHolePass {
                             step: self.step,
                             agent: id,
                             node: v,
@@ -2885,7 +2996,9 @@ impl GraphBhsSim {
                 self.agents[id].own_safe_nodes.insert(v);
                 self.agents[id].safe_nodes.insert(v);
                 self.agents[id].safe_edges.insert(edge);
-                self.agents[id].known_degrees.insert(v, self.graph.degree(v));
+                self.agents[id]
+                    .known_degrees
+                    .insert(v, self.graph.degree(v));
                 self.agents[id].port_targets.insert((u, port), v);
                 self.agents[id]
                     .port_targets
@@ -2904,14 +3017,14 @@ impl GraphBhsSim {
                     self.exchange_f2f_at(v);
                 }
 
-                self.events.push(GraphEvent::MoveSafe {
+                self.record(GraphEvent::MoveSafe {
                     step: self.step,
                     agent: id,
                     from: u,
                     to: v,
                     port,
                 });
-                (true, false)
+                true
             }
         }
     }
@@ -2921,7 +3034,7 @@ impl GraphBhsSim {
         let mut rank = 0;
         let mut count = 0;
         for a in &self.agents {
-            if a.is_enabled() && a.is_honest() && a.node == u {
+            if a.node == u {
                 count += 1;
                 if a.id < id {
                     rank += 1;
@@ -2971,62 +3084,52 @@ impl GraphBhsSim {
         }
 
         let mut any_progress = false;
-        let mut any_temporal = false;
         if matches!(self.config.policy, SchedulePolicy::Adversarial) {
             for &id in &byz_ids {
-                if self.execute_byzantine(id) {
-                    any_progress = true;
-                }
+                self.execute_byzantine(id);
             }
         }
         for (id, action) in honest_decisions {
-            if !self.agents[id].is_enabled() {
-                continue;
+            if self.agents[id].is_enabled() {
+                any_progress |= self.apply_honest_action(id, action);
             }
-            let (prog, temp) = self.apply_honest_action(id, action);
-            any_progress |= prog;
-            any_temporal |= temp;
         }
         if !matches!(self.config.policy, SchedulePolicy::Adversarial) {
             for &id in &byz_ids {
-                if self.agents[id].is_enabled() && self.execute_byzantine(id) {
-                    any_progress = true;
+                if self.agents[id].is_enabled() {
+                    self.execute_byzantine(id);
                 }
             }
         }
 
         self.step += 1;
-        self.rounds += 1;
+        self.finish_sweep(any_progress);
+    }
 
-        let any_waiting_timer = self.has_pending_timer_wait();
-        let any_honest_active = self.agents.iter().any(|a| a.is_enabled() && a.is_honest());
-        if !any_progress && !any_temporal && !any_waiting_timer && any_honest_active {
-            self.quiescent_ticks += 1;
-        } else if any_progress {
+    fn finish_sweep(&mut self, progress: bool) {
+        self.rounds += 1;
+        if progress {
             self.quiescent_ticks = 0;
+        } else {
+            self.quiescent_ticks += 1;
         }
     }
 
-    fn has_pending_timer_wait(&self) -> bool {
-        self.agents.iter().any(|a| {
-            a.is_enabled()
-                && a.is_honest()
-                && (!a.f2f_active_probes.is_empty()
-                    || (a.mode == AgentMode::GrayProbe && !a.tentative_gray.is_empty()))
-        })
+    fn enabled_mask(&self) -> u64 {
+        self.agents
+            .iter()
+            .filter(|a| a.is_enabled())
+            .fold(0, |mask, a| mask | (1 << a.id))
     }
 
     fn pick_async_agent(&mut self) -> Option<usize> {
         let enabled: Vec<usize> = self
             .agents
             .iter()
-            .filter(|a| a.is_enabled())
+            .filter(|a| self.sweep_pending & (1 << a.id) != 0)
             .map(|a| a.id)
             .collect();
         if enabled.is_empty() {
-            return None;
-        }
-        if !enabled.iter().any(|&id| self.agents[id].is_honest()) {
             return None;
         }
 
@@ -3035,7 +3138,7 @@ impl GraphBhsSim {
                 let k = self.agents.len();
                 for off in 0..k {
                     let cand = (self.rr_cursor + off) % k;
-                    if self.agents[cand].is_enabled() {
+                    if self.sweep_pending & (1 << cand) != 0 {
                         self.rr_cursor = (cand + 1) % k;
                         return Some(cand);
                     }
@@ -3095,38 +3198,38 @@ impl GraphBhsSim {
     /// Asynchronous atomic step: scheduler selects one enabled agent.
     fn step_async(&mut self) {
         self.apply_crashes();
-
-        let Some(id) = self.pick_async_agent() else {
-            self.quiescent_ticks += 1;
-            self.step += 1;
-            self.rounds += 1;
-            return;
-        };
-
-        let (made_progress, was_temporal) = if self.agents[id].is_byzantine() {
-            (self.execute_byzantine(id), false)
+        let enabled = self.enabled_mask();
+        if self.sweep_pending == 0 {
+            self.sweep_pending = enabled;
         } else {
-            let u = self.agents[id].node;
-            self.exchange_f2f_at(u);
-            self.read_whiteboard(id);
-            self.observe_tokens(id);
-            self.check_f2f_timeouts(id);
+            self.sweep_pending &= enabled;
+        }
 
-            let (rank, count) = self.colocated_info(id);
-            let view = self.build_local_view(id, rank, count);
-            let params = self.public_params();
-            let action = decide_honest(&self.agents[id], &view, &params);
-            self.apply_honest_action(id, action)
-        };
+        if let Some(id) = self.pick_async_agent() {
+            if self.agents[id].is_byzantine() {
+                self.execute_byzantine(id);
+            } else {
+                let u = self.agents[id].node;
+                self.exchange_f2f_at(u);
+                if self.agents[id].is_enabled() {
+                    self.read_whiteboard(id);
+                    self.observe_tokens(id);
+
+                    let (rank, count) = self.colocated_info(id);
+                    let view = self.build_local_view(id, rank, count);
+                    let params = self.public_params();
+                    let action = decide_honest(&self.agents[id], &view, &params);
+                    self.sweep_progress |= self.apply_honest_action(id, action);
+                }
+            }
+            self.sweep_pending &= !(1 << id);
+            self.sweep_pending &= self.enabled_mask();
+        }
 
         self.step += 1;
-        self.rounds += 1;
-
-        let any_waiting_timer = self.has_pending_timer_wait();
-        if made_progress {
-            self.quiescent_ticks = 0;
-        } else if !was_temporal && !any_waiting_timer {
-            self.quiescent_ticks += 1;
+        if self.sweep_pending == 0 {
+            self.finish_sweep(self.sweep_progress);
+            self.sweep_progress = false;
         }
     }
 
@@ -3148,8 +3251,8 @@ impl GraphBhsSim {
                 rep_holes.sort_unstable();
                 let mut rep_bl = a.known_black_links.clone().unwrap_or_default();
                 rep_bl.sort_unstable();
-                let holes_ok = true_holes.is_empty() || rep_holes == true_holes;
-                let bl_ok = true_bl.is_empty() || rep_bl == true_bl;
+                let holes_ok = rep_holes == true_holes;
+                let bl_ok = rep_bl == true_bl;
                 if !(holes_ok && bl_ok) {
                     any_false_report = true;
                 }
@@ -3178,11 +3281,10 @@ impl GraphBhsSim {
             return;
         }
 
-        let any_probe_return = self.agents.iter().any(|a| {
-            a.is_enabled() && a.is_honest() && matches!(a.mode, AgentMode::ProbeReturn { .. })
-        });
-        let quiesce_limit = (self.agents.len() * 3).max(6) * self.config.dynamics.period_bound();
-        if !any_probe_return && self.quiescent_ticks >= quiesce_limit {
+        let quiesce_limit = self
+            .probe_timeout()
+            .saturating_add(self.agents.len().max(6));
+        if self.quiescent_ticks >= quiesce_limit {
             self.outcome = GraphOutcome::Incomplete;
             self.note =
                 Some("quiescent: no surviving honest agent can reach remaining nodes".into());
@@ -3230,6 +3332,15 @@ impl GraphBhsSim {
             placement: self.config.placement.label(),
             comm: self.config.comm.label(),
             node_memory: self.config.comm.node_memory_label(),
+            node_ids: "labelled",
+            knowledge: GraphKnowledge {
+                n: self.graph.nodes,
+                m: self.graph.edges.len(),
+                k: self.agents.len(),
+                expected_holes: self.holes.len(),
+                expected_black_links: self.black_links.len(),
+                fault_bound: self.config.effective_fault_bound(),
+            },
             dynamics: self.config.dynamics.label(),
             hole_kind: self.config.hole_kind.label(),
             holes: self.config.holes.clone(),
@@ -3256,6 +3367,7 @@ impl GraphBhsSim {
             discovered_holes,
             discovered_black_links,
             metrics: self.metrics.clone(),
+            dropped_events: self.dropped_events,
             note: self.note.clone(),
         }
     }
@@ -3273,25 +3385,24 @@ impl GraphBhsSim {
     /// Execute one atomic step (one synchronous round or one asynchronous agent activation).
     pub fn step_once(&mut self) -> GraphOutcome {
         if self.outcome == GraphOutcome::Running {
+            self.last_events.clear();
             match self.config.timing {
                 Timing::Sync => self.step_sync(),
                 Timing::Async => self.step_async(),
             }
             self.evaluate_outcome();
+            if self.outcome == GraphOutcome::Running && self.step == MAX_GRAPH_STEPS {
+                self.outcome = GraphOutcome::Incomplete;
+                self.note = Some(format!("reached max_steps ({MAX_GRAPH_STEPS})"));
+            }
         }
         self.outcome
     }
 
-    /// Execute one logical round (one sync step, or up to `agents` async steps).
+    /// Complete the current logical round.
     pub fn step_round(&mut self) -> GraphOutcome {
-        let count = match self.config.timing {
-            Timing::Sync => 1,
-            Timing::Async => self.agents.len().max(1),
-        };
-        for _ in 0..count {
-            if self.outcome != GraphOutcome::Running {
-                break;
-            }
+        let round = self.rounds;
+        while self.outcome == GraphOutcome::Running && self.rounds == round {
             self.step_once();
         }
         self.outcome
@@ -3304,15 +3415,13 @@ impl GraphBhsSim {
             return Vec::new();
         }
         match &self.config.topology {
-            TopologySpec::Ring { .. } | TopologySpec::Complete { .. } => {
-                (0..n)
-                    .map(|i| {
-                        let a = (i as f64) * std::f64::consts::TAU / (n as f64)
-                            - std::f64::consts::FRAC_PI_2;
-                        [0.88 * a.cos(), 0.88 * a.sin()]
-                    })
-                    .collect()
-            }
+            TopologySpec::Ring { .. } | TopologySpec::Complete { .. } => (0..n)
+                .map(|i| {
+                    let a = (i as f64) * std::f64::consts::TAU / (n as f64)
+                        - std::f64::consts::FRAC_PI_2;
+                    [0.88 * a.cos(), 0.88 * a.sin()]
+                })
+                .collect(),
             TopologySpec::Grid { rows, cols } => {
                 let r_cnt = (*rows).max(1);
                 let c_cnt = (*cols).max(1);
@@ -3474,11 +3583,23 @@ impl GraphBhsSim {
     }
 
     /// Serialize full visual snapshot for WebAssembly UI consumers.
+    pub fn edge_presence(&self, edge: usize, round: usize) -> Vec<bool> {
+        if edge >= self.graph.edges.len() {
+            return Vec::new();
+        }
+        let start = round.saturating_sub(8).min(MAX_GRAPH_STEPS);
+        (0..PRESENCE_HORIZON)
+            .map(|offset| self.edge_available_at(edge, start + offset))
+            .collect()
+    }
+
     pub fn snapshot_json(&self) -> String {
+        self.snapshot_json_with_layout(&self.compute_layout())
+    }
+
+    pub(crate) fn snapshot_json_with_layout(&self, layout: &[[f64; 2]]) -> String {
         let n = self.graph.nodes;
-        let layout = self.compute_layout();
-        let horizon = 24usize;
-        let window_start = self.step.saturating_sub(8);
+        let window_start = self.rounds.saturating_sub(8);
         let hole_active = self.config.hole_kind.is_active_at(self.step);
 
         // Determine union of agent-known safe edges & nodes for UI classification
@@ -3508,19 +3629,20 @@ impl GraphBhsSim {
             .iter()
             .enumerate()
             .map(|(eid, &(u, v))| {
-                let port_u = self.graph.adj[u]
-                    .iter()
-                    .position(|l| l.edge_id == eid)
-                    .unwrap_or(0);
-                let port_v = self.graph.adj[v]
-                    .iter()
-                    .position(|l| l.edge_id == eid)
-                    .unwrap_or(0);
-                let available = self.graph.edge_available(eid, self.step, self.config.dynamics);
+                let (port_u, port_v) = self.graph.edge_ports[eid];
+                let available = self.edge_available(eid);
                 let canon = canonical_edge(u, v);
                 let is_bl = self.black_links.contains(&canon);
-                let pu = self.boards[u].ports.get(port_u).copied().unwrap_or(PortMark::Unexplored);
-                let pv = self.boards[v].ports.get(port_v).copied().unwrap_or(PortMark::Unexplored);
+                let pu = self.boards[u]
+                    .ports
+                    .get(port_u)
+                    .copied()
+                    .unwrap_or(PortMark::Unexplored);
+                let pv = self.boards[v]
+                    .ports
+                    .get(port_v)
+                    .copied()
+                    .unwrap_or(PortMark::Unexplored);
                 let state = if known_bl_union.contains(&canon)
                     || known_holes_union.contains(&u)
                     || known_holes_union.contains(&v)
@@ -3537,12 +3659,9 @@ impl GraphBhsSim {
                 } else {
                     "unknown"
                 };
-                let presence: Vec<bool> = (0..horizon)
-                    .map(|t| {
-                        self.graph
-                            .edge_available(eid, window_start + t, self.config.dynamics)
-                    })
-                    .collect();
+                let presence = (self.graph.edges.len() <= 256
+                    && self.config.dynamics != Dynamics::Static)
+                    .then(|| self.edge_presence(eid, self.rounds));
                 serde_json::json!({
                     "id": eid,
                     "u": u,
@@ -3610,15 +3729,6 @@ impl GraphBhsSim {
             .collect();
 
         let visited: Vec<bool> = (0..n).map(|u| known_safe_nodes.contains(&u)).collect();
-        let last_step = self.step.saturating_sub(1);
-        let last_events: Vec<&GraphEvent> = if self.step == 0 {
-            Vec::new()
-        } else {
-            self.events
-                .iter()
-                .filter(|ev| event_step(ev) == last_step)
-                .collect()
-        };
         let recent_start = self.events.len().saturating_sub(150);
 
         serde_json::json!({
@@ -3643,7 +3753,7 @@ impl GraphBhsSim {
             "node_tokens": self.node_tokens,
             "metrics": self.metrics,
             "events": &self.events[recent_start..],
-            "last_events": last_events,
+            "last_events": self.last_events,
             "summary": self.summary(),
         })
         .to_string()
@@ -3672,27 +3782,6 @@ fn normalize_layout(pos: &mut [[f64; 2]]) {
         p[1] = (p[1] - cy) * scale;
     }
 }
-
-fn event_step(ev: &GraphEvent) -> usize {
-    match *ev {
-        GraphEvent::ProbeStart { step, .. }
-        | GraphEvent::MoveSafe { step, .. }
-        | GraphEvent::ProbeReturnComplete { step, .. }
-        | GraphEvent::Destroyed { step, .. }
-        | GraphEvent::Crashed { step, .. }
-        | GraphEvent::TemporalDelay { step, .. }
-        | GraphEvent::GrayHolePass { step, .. }
-        | GraphEvent::F2fExchange { step, .. }
-        | GraphEvent::TokenPlaced { step, .. }
-        | GraphEvent::TokenPicked { step, .. }
-        | GraphEvent::ByzantineAction { step, .. }
-        | GraphEvent::Terminated { step, .. } => step,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Unit tests covering S#32 .. S#36
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -3731,7 +3820,7 @@ mod tests {
     }
 
     #[test]
-    fn s32_topology_tree_leaf_hole_solves_and_internal_hole_is_honest_incomplete() {
+    fn s32_topology_tree_leaf_hole_solves_and_internal_hole_is_rejected() {
         let mut sim_leaf = GraphBhsSim::new(base_cfg(
             TopologySpec::Tree {
                 nodes: 7,
@@ -3744,7 +3833,7 @@ mod tests {
         assert_eq!(sim_leaf.run(2_000), GraphOutcome::Solved);
         assert_eq!(sim_leaf.summary().discovered_holes, vec![6]);
 
-        let mut sim_internal = GraphBhsSim::new(base_cfg(
+        let err = GraphBhsSim::new(base_cfg(
             TopologySpec::Tree {
                 nodes: 7,
                 branching: 2,
@@ -3752,9 +3841,8 @@ mod tests {
             vec![1],
             2,
         ))
-        .unwrap();
-        assert_eq!(sim_internal.run(2_000), GraphOutcome::Incomplete);
-        assert!(sim_internal.summary().honest_survivors >= 1);
+        .unwrap_err();
+        assert!(err.contains("remain connected"));
     }
 
     #[test]
@@ -3773,12 +3861,8 @@ mod tests {
 
     #[test]
     fn s32_topology_complete_solves() {
-        let mut sim = GraphBhsSim::new(base_cfg(
-            TopologySpec::Complete { nodes: 6 },
-            vec![5],
-            3,
-        ))
-        .unwrap();
+        let mut sim =
+            GraphBhsSim::new(base_cfg(TopologySpec::Complete { nodes: 6 }, vec![5], 3)).unwrap();
         assert_eq!(sim.run(5_000), GraphOutcome::Solved);
         assert_eq!(sim.summary().discovered_holes, vec![5]);
         assert_eq!(sim.graph.edges.len(), 15);
@@ -3786,12 +3870,8 @@ mod tests {
 
     #[test]
     fn s32_topology_hypercube_solves() {
-        let mut sim = GraphBhsSim::new(base_cfg(
-            TopologySpec::Hypercube { dim: 3 },
-            vec![7],
-            4,
-        ))
-        .unwrap();
+        let mut sim =
+            GraphBhsSim::new(base_cfg(TopologySpec::Hypercube { dim: 3 }, vec![7], 4)).unwrap();
         assert_eq!(sim.run(5_000), GraphOutcome::Solved);
         assert_eq!(sim.summary().discovered_holes, vec![7]);
         assert_eq!(sim.graph.nodes, 8);
@@ -3967,7 +4047,7 @@ mod tests {
     }
 
     #[test]
-    fn s35_intermittent_gray_hole_detected_and_solved() {
+    fn s35_intermittent_gray_hole_requires_a_certificate() {
         let mut cfg = base_cfg(TopologySpec::Ring { nodes: 6 }, vec![3], 4);
         cfg.timing = Timing::Sync;
         cfg.hole_kind = HoleKind::Gray {
@@ -3976,12 +4056,9 @@ mod tests {
             pattern: Some(vec![false, true]),
         };
         let mut sim = GraphBhsSim::new(cfg).unwrap();
-        let out = sim.run(5_000);
-        let s = sim.summary();
-        assert_eq!(out, GraphOutcome::Solved, "summary={s:?}");
-        assert_eq!(s.hole_kind, "gray");
-        assert_eq!(s.discovered_holes, vec![3]);
-        assert!(s.metrics.gray_hole_absorptions > 0 || s.metrics.gray_hole_passes > 0);
+        assert_no_false_report(&mut sim, 160);
+        assert_eq!(sim.summary().hole_kind, "gray");
+        assert!(sim.metrics.gray_hole_absorptions > 0);
     }
 
     #[test]
@@ -4020,7 +4097,10 @@ mod tests {
         let mut sim_1 = GraphBhsSim::new(cfg_1).unwrap();
         assert_eq!(sim_1.run(5_000), GraphOutcome::Solved);
         assert_eq!(sim_1.summary().discovered_holes, vec![4]);
-        assert_eq!(sim_1.summary().dynamics, "1-interval");
+        assert_eq!(
+            sim_1.summary().dynamics,
+            "1-interval (rotating single edge)"
+        );
 
         let mut cfg_p = base_cfg(TopologySpec::Ring { nodes: 8 }, vec![4], 2);
         cfg_p.dynamics = Dynamics::Periodic { period: 3 };
@@ -4094,23 +4174,399 @@ mod tests {
         }
     }
 
+    fn assert_no_false_report(sim: &mut GraphBhsSim, steps: usize) {
+        sim.run(steps);
+        assert_ne!(
+            sim.note.as_deref(),
+            Some("honest survivor reported incorrect hole or black link"),
+            "{:?}",
+            sim.summary(),
+        );
+        for a in sim
+            .agents
+            .iter()
+            .filter(|a| a.is_honest() && a.mode == AgentMode::Done)
+        {
+            assert_eq!(
+                a.known_holes,
+                Some(sim.config.holes.clone()),
+                "{:?}",
+                sim.config
+            );
+            assert_eq!(
+                a.known_black_links,
+                Some(sim.config.black_links.clone()),
+                "{:?}",
+                sim.config
+            );
+        }
+    }
+
     #[test]
-    fn s35_gray_hole_async_and_tokens() {
-        let mut cfg = base_cfg(TopologySpec::Ring { nodes: 6 }, vec![3], 4);
-        cfg.timing = Timing::Async;
-        cfg.comm = CommModel::Tokens;
+    fn ambiguous_black_link_matching_never_reports_a_non_edge() {
+        // Both 0-2 / 1-3 and 0-3 / 1-2 fit these observed degrees.
+        let safe_edges = BTreeSet::from([(0, 1), (2, 3)]);
+        let degrees = BTreeMap::from([(0, 2), (1, 2), (2, 2), (3, 2)]);
+        assert_eq!(
+            deduce_black_links(
+                4,
+                4,
+                2,
+                &BTreeSet::from([0, 1, 2, 3]),
+                &safe_edges,
+                &degrees
+            ),
+            None
+        );
+        for comm in [CommModel::Whiteboard, CommModel::F2f, CommModel::Tokens] {
+            for timing in [Timing::Sync, Timing::Async] {
+                let mut cfg = base_cfg(TopologySpec::Grid { rows: 3, cols: 3 }, vec![], 4);
+                cfg.black_links = vec![(0, 3), (1, 2)];
+                cfg.placement = Placement::Rooted { home: 4 };
+                cfg.timing = timing;
+                cfg.comm = comm;
+                let mut sim = GraphBhsSim::new(cfg).unwrap();
+                assert_no_false_report(&mut sim, 150);
+            }
+        }
+    }
+
+    #[test]
+    fn gray_hole_ring_audit_cases_report_only_corroborated_nodes() {
+        for (hole, agents, period, comm) in [
+            (3, 5, 2, CommModel::Whiteboard),
+            (2, 4, 3, CommModel::Whiteboard),
+            (2, 4, 3, CommModel::Tokens),
+            (2, 4, 3, CommModel::F2f),
+        ] {
+            let mut cfg = base_cfg(TopologySpec::Ring { nodes: 7 }, vec![hole], agents);
+            cfg.timing = Timing::Sync;
+            cfg.comm = comm;
+            cfg.hole_kind = HoleKind::Gray {
+                period,
+                active_phase: 1,
+                pattern: None,
+            };
+            let mut sim = GraphBhsSim::new(cfg).unwrap();
+            assert_no_false_report(&mut sim, 200);
+            assert!(sim.metrics.gray_hole_absorptions > 0);
+        }
+    }
+
+    #[test]
+    fn gray_unvisited_complement_is_not_evidence() {
+        let mut cfg = base_cfg(TopologySpec::Ring { nodes: 7 }, vec![3], 5);
+        cfg.timing = Timing::Sync;
         cfg.hole_kind = HoleKind::Gray {
             period: 2,
             active_phase: 1,
             pattern: None,
         };
         let mut sim = GraphBhsSim::new(cfg).unwrap();
-        let out = sim.run(5_000);
-        let s = sim.summary();
-        assert_eq!(out, GraphOutcome::Solved, "summary={s:?}");
-        assert_eq!(s.discovered_holes, vec![3]);
-        assert_eq!(s.metrics.whiteboard_writes, 0);
-        assert!(s.metrics.token_placements > 0);
+        let agent = &mut sim.agents[0];
+        agent.safe_nodes.extend(0..6);
+        for n in 0..6 {
+            agent.known_degrees.insert(n, 2);
+            agent.known_ports.insert((n, 0), PortMark::Safe);
+            agent.known_ports.insert((n, 1), PortMark::Active { by: 1 });
+        }
+        let view = sim.build_local_view(0, 0, 5);
+        assert!(!matches!(
+            decide_honest(&sim.agents[0], &view, &sim.public_params()),
+            HonestAction::Terminate { .. }
+        ));
+    }
+
+    #[test]
+    fn gray_death_on_return_implicates_both_endpoints_until_corroborated() {
+        for comm in [CommModel::Whiteboard, CommModel::Tokens, CommModel::F2f] {
+            let mut cfg = base_cfg(TopologySpec::Ring { nodes: 7 }, vec![2], 4);
+            cfg.timing = Timing::Sync;
+            cfg.comm = comm;
+            cfg.hole_kind = HoleKind::Gray {
+                period: 3,
+                active_phase: 1,
+                pattern: None,
+            };
+            let mut sim = GraphBhsSim::new(cfg).unwrap();
+            sim.agents[0].node = 2;
+            sim.agents[1].node = 2;
+            sim.agents[2].node = 3;
+            sim.agents[3].node = 3;
+            // These labels could have been mapped by successful dormant visits.
+            for id in 0..4 {
+                let origin = sim.agents[id].node;
+                sim.agents[id].port_targets.insert((origin, 1), origin - 1);
+            }
+            sim.step = 2;
+            sim.apply_honest_action(
+                0,
+                HonestAction::Probe {
+                    port: 1,
+                    is_gray_probe: true,
+                },
+            );
+            sim.step = 3;
+            sim.apply_honest_action(0, HonestAction::ProbeReturn { port: 0 });
+            sim.apply_honest_action(
+                2,
+                HonestAction::Probe {
+                    port: 1,
+                    is_gray_probe: true,
+                },
+            );
+            assert!(matches!(
+                sim.agents[0].death_cause,
+                Some(DeathCause::GrayHole { node: 2, .. })
+            ));
+            assert!(!sim.agents[2].alive);
+            for step in 3..=8 {
+                sim.step = step;
+                for id in [1, 3] {
+                    sim.read_whiteboard(id);
+                    sim.observe_tokens(id);
+                    sim.check_f2f_timeouts(id);
+                }
+            }
+            assert_eq!(sim.agents[1].gray_failed_pairs, BTreeSet::from([(1, 2)]));
+            assert!(sim.agents[1].suspected_gray.is_empty());
+            assert_eq!(sim.agents[3].gray_failed_pairs, BTreeSet::from([(2, 3)]));
+            sim.write_whiteboard_knowledge(3);
+            sim.agents[1].node = 3;
+            sim.read_whiteboard(1);
+            sim.exchange_f2f_at(3);
+            assert_eq!(sim.agents[1].suspected_gray, BTreeSet::from([2]));
+            let view = sim.build_local_view(1, 0, 2);
+            let action = decide_honest(&sim.agents[1], &view, &sim.public_params());
+            assert_eq!(
+                action,
+                HonestAction::Terminate {
+                    holes: vec![2],
+                    black_links: vec![]
+                }
+            );
+            sim.apply_honest_action(1, action);
+            sim.agents[3].own_safe_nodes.insert(2); // A previous dormant visit.
+            sim.exchange_f2f_at(3);
+            if comm != CommModel::Whiteboard {
+                assert_eq!(sim.agents[3].mode, AgentMode::Done);
+                assert_eq!(sim.agents[3].known_holes, Some(vec![2]));
+                assert_eq!(sim.agents[3].known_black_links, Some(vec![]));
+            }
+        }
+    }
+
+    #[test]
+    fn tokens_use_local_continuous_observations() {
+        let mut cfg = base_cfg(TopologySpec::Ring { nodes: 7 }, vec![2], 4);
+        cfg.timing = Timing::Sync;
+        cfg.comm = CommModel::Tokens;
+        cfg.hole_kind = HoleKind::Gray {
+            period: 3,
+            active_phase: 1,
+            pattern: None,
+        };
+        let mut sim = GraphBhsSim::new(cfg).unwrap();
+        sim.agents[1].node = 1;
+        sim.agents[1].port_targets.insert((1, 0), 2);
+        sim.agents[0].alive = false;
+        sim.port_tokens[1][0] = 1;
+        sim.observe_tokens(1);
+        assert!(sim.agents[1].gray_failed_pairs.is_empty());
+        sim.step = 10;
+        sim.observe_tokens(1);
+        assert!(
+            sim.agents[1].gray_failed_pairs.is_empty(),
+            "a gap resets the local clock"
+        );
+        for step in 11..=14 {
+            sim.step = step;
+            sim.observe_tokens(1);
+        }
+        assert_eq!(sim.agents[1].gray_failed_pairs, BTreeSet::from([(1, 2)]));
+        assert!(sim.agents[1].suspected_gray.is_empty());
+    }
+
+    #[test]
+    fn atomic_answers_reject_incomplete_hazard_sets() {
+        for comm in [CommModel::F2f, CommModel::Tokens] {
+            let mut cfg = base_cfg(TopologySpec::Ring { nodes: 7 }, vec![2], 4);
+            cfg.comm = comm;
+            let mut sim = GraphBhsSim::new(cfg).unwrap();
+            sim.agents[0].known_holes = Some(vec![]);
+            sim.agents[0].known_black_links = Some(vec![]);
+            sim.agents[1].known_holes = Some(vec![2]);
+            sim.exchange_f2f_at(0);
+            assert_eq!(sim.agents[2].mode, AgentMode::Explore);
+            assert_eq!(sim.agents[2].known_holes, None);
+            sim.agents[1].known_black_links = Some(vec![]);
+            sim.exchange_f2f_at(0);
+            assert_eq!(sim.agents[2].mode, AgentMode::Done);
+            assert_eq!(sim.agents[2].known_holes, Some(vec![2]));
+            assert_eq!(sim.agents[2].known_black_links, Some(vec![]));
+        }
+    }
+
+    #[test]
+    fn periodic_async_edges_advance_after_full_sweeps() {
+        let mut cfg = base_cfg(TopologySpec::Ring { nodes: 6 }, vec![3], 2);
+        cfg.dynamics = Dynamics::Periodic { period: 2 };
+        let mut sim = GraphBhsSim::new(cfg).unwrap();
+        let initial = sim.edge_available(0);
+        sim.step_once();
+        assert_eq!(sim.rounds, 0);
+        assert_eq!(sim.edge_available(0), initial);
+        sim.step_round();
+        assert_eq!((sim.step, sim.rounds), (2, 1));
+        assert_ne!(sim.edge_available(0), initial);
+        assert_no_false_report(&mut sim, 20_000);
+        assert!(sim.step < 100, "{:?}", sim.summary());
+        assert!(sim.metrics.temporal_delays < 100);
+    }
+
+    #[test]
+    fn temporal_delay_only_sweep_counts_toward_quiescence() {
+        let mut cfg = base_cfg(TopologySpec::Ring { nodes: 6 }, vec![3], 2);
+        cfg.dynamics = Dynamics::Periodic { period: 2 };
+        let mut sim = GraphBhsSim::new(cfg).unwrap();
+        for agent in &mut sim.agents {
+            agent.node = 1;
+            agent.mode = AgentMode::ProbeReturn {
+                return_port: 1,
+                from_node: 0,
+                probed_port: 0,
+                is_gray_probe: false,
+            };
+        }
+        sim.step_once();
+        assert_eq!(sim.quiescent_ticks, 0);
+        sim.step_once();
+        assert_eq!(sim.metrics.temporal_delays, 2);
+        assert_eq!(sim.quiescent_ticks, 1);
+        sim.step_round();
+        assert_eq!(sim.quiescent_ticks, 0);
+    }
+
+    #[test]
+    fn async_f2f_never_ages_a_missing_probe() {
+        let mut cfg = base_cfg(TopologySpec::Ring { nodes: 7 }, vec![3], 3);
+        cfg.comm = CommModel::F2f;
+        let mut sim = GraphBhsSim::new(cfg).unwrap();
+        sim.agents[1].f2f_active_probes.insert(
+            (0, 0),
+            WitnessedProbe {
+                by: 0,
+                target: None,
+                started: 0,
+            },
+        );
+        sim.step = 100;
+        sim.check_f2f_timeouts(1);
+        assert!(sim.agents[1].f2f_active_probes.contains_key(&(0, 0)));
+        assert!(sim.agents[1].known_ports.is_empty());
+    }
+
+    #[test]
+    fn f2f_quorum_counts_distinct_claimed_ids_and_rank_includes_faults() {
+        for strong in [false, true] {
+            let mut cfg = base_cfg(TopologySpec::Ring { nodes: 7 }, vec![1], 4);
+            cfg.comm = CommModel::F2f;
+            cfg.crash = vec![CrashSpec {
+                agent: 0,
+                at_step: 0,
+            }];
+            if strong {
+                cfg.strong_byzantine = vec![1];
+            } else {
+                cfg.weak_byzantine = vec![1];
+            }
+            let mut sim = GraphBhsSim::new(cfg).unwrap();
+            sim.apply_crashes();
+            assert_eq!(sim.colocated_info(2), (2, 4));
+            sim.exchange_f2f_at(0);
+            assert_eq!(sim.agents[2].safe_nodes.contains(&1), strong);
+            assert!(!sim.agents[2].own_safe_nodes.contains(&1));
+            assert_eq!(sim.metrics.forged_id_events, usize::from(strong));
+        }
+    }
+
+    #[test]
+    fn graph_fuzz_grid_has_zero_false_hazard_reports() {
+        let topologies = [
+            TopologySpec::Ring { nodes: 7 },
+            TopologySpec::Tree {
+                nodes: 7,
+                branching: 2,
+            },
+            TopologySpec::Grid { rows: 3, cols: 3 },
+            TopologySpec::Complete { nodes: 5 },
+            TopologySpec::Hypercube { dim: 3 },
+            TopologySpec::Arbitrary {
+                nodes: 5,
+                edges: vec![(0, 1), (1, 2), (2, 3), (3, 4), (4, 0), (0, 2)],
+            },
+        ];
+        let mut checked = 0;
+        for topology in topologies {
+            let graph = Graph::from_topology(&topology).unwrap();
+            let mut hazards: Vec<_> = (1..graph.nodes)
+                .flat_map(|hole| {
+                    [
+                        (vec![hole], vec![], HoleKind::Black),
+                        (
+                            vec![hole],
+                            vec![],
+                            HoleKind::Gray {
+                                period: 3,
+                                active_phase: 1,
+                                pattern: None,
+                            },
+                        ),
+                    ]
+                })
+                .collect();
+            for (i, &edge) in graph.edges.iter().enumerate() {
+                hazards.push((vec![], vec![edge], HoleKind::Black));
+                for &next in graph.edges.iter().skip(i + 1).take(2) {
+                    hazards.push((vec![], vec![edge, next], HoleKind::Black));
+                }
+            }
+            for (holes, black_links, kind) in hazards {
+                for comm in [CommModel::Whiteboard, CommModel::F2f, CommModel::Tokens] {
+                    for timing in [Timing::Sync, Timing::Async] {
+                        for dynamics in [
+                            Dynamics::Static,
+                            Dynamics::OneInterval,
+                            Dynamics::Periodic { period: 2 },
+                            Dynamics::OneIntervalSeeded { seed: 19 },
+                        ] {
+                            for placement in [Placement::default(), Placement::Dispersed] {
+                                let mut cfg = base_cfg(topology.clone(), holes.clone(), 4);
+                                cfg.black_links = black_links.clone();
+                                cfg.hole_kind = kind.clone();
+                                cfg.timing = timing;
+                                cfg.placement = placement;
+                                cfg.dynamics = dynamics;
+                                cfg.comm = comm;
+                                match GraphBhsSim::new(cfg) {
+                                    Ok(mut sim) => {
+                                        assert_no_false_report(&mut sim, 96);
+                                        checked += 1;
+                                    }
+                                    Err(error) => assert!(
+                                        error.contains("remain connected")
+                                            || error.contains("require synchronous timing"),
+                                        "{error}"
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 5_000);
+        eprintln!("checked {checked} valid configurations");
     }
 
     #[test]
@@ -4144,6 +4600,111 @@ mod tests {
     }
 
     #[test]
+    fn model_validation_rejects_unsupported_hazards_and_faults() {
+        let baseline = base_cfg(TopologySpec::Complete { nodes: 6 }, vec![3], 4);
+        let mut cfg = baseline.clone();
+        cfg.black_links = vec![(1, 2)];
+        assert!(GraphBhsSim::new(cfg).unwrap_err().contains("combined"));
+        let mut cfg = baseline.clone();
+        cfg.holes.clear();
+        cfg.black_links = vec![(0, 1), (0, 2), (0, 3), (0, 4), (1, 2)];
+        assert!(GraphBhsSim::new(cfg).unwrap_err().contains("at most 4"));
+        let mut cfg = base_cfg(TopologySpec::Ring { nodes: 6 }, vec![], 4);
+        cfg.black_links = vec![(0, 1), (3, 4)];
+        assert!(GraphBhsSim::new(cfg)
+            .unwrap_err()
+            .contains("remain connected"));
+        let mut cfg = baseline.clone();
+        cfg.placement = Placement::Dispersed;
+        cfg.agents = 6;
+        assert!(GraphBhsSim::new(cfg)
+            .unwrap_err()
+            .contains("one non-hole vertex per agent"));
+        let mut cfg = baseline.clone();
+        cfg.weak_byzantine = vec![1];
+        cfg.strong_byzantine = vec![2];
+        cfg.fault_bound = Some(1);
+        assert!(GraphBhsSim::new(cfg).unwrap_err().contains("fault_bound"));
+        let mut cfg = baseline;
+        cfg.hole_kind = HoleKind::Gray {
+            period: 3,
+            active_phase: 1,
+            pattern: None,
+        };
+        assert!(GraphBhsSim::new(cfg.clone())
+            .unwrap_err()
+            .contains("synchronous timing"));
+        cfg.timing = Timing::Sync;
+        cfg.crash = vec![CrashSpec {
+            agent: 1,
+            at_step: 2,
+        }];
+        assert!(GraphBhsSim::new(cfg).unwrap_err().contains("crash faults"));
+    }
+
+    #[test]
+    fn seeded_one_interval_spans_and_removes_multiple_edges() {
+        let graph = Graph::from_topology(&TopologySpec::Complete { nodes: 8 }).unwrap();
+        for seed in [0, 11, u64::MAX] {
+            let dynamics = Dynamics::OneIntervalSeeded { seed };
+            let tree: Vec<_> = graph
+                .edges
+                .iter()
+                .enumerate()
+                .filter_map(|(id, &edge)| graph.edge_available(id, 0, dynamics).then_some(edge))
+                .collect();
+            assert_eq!(tree.len(), graph.nodes - 1);
+            assert!(Graph::build(graph.nodes, tree, false).is_ok());
+            assert!((0..graph.edges.len()).all(|id| graph.edge_available(id, 1, dynamics)));
+        }
+        assert_ne!(
+            graph.seeded_spanning_tree(0),
+            graph.seeded_spanning_tree(11)
+        );
+        let mixed = Graph::from_topology(&TopologySpec::Arbitrary {
+            nodes: 5,
+            edges: vec![(0, 1), (1, 2), (2, 0), (2, 3), (3, 4)],
+        })
+        .unwrap();
+        assert_eq!(mixed.non_bridge_edges, vec![0, 1, 2]);
+        for edge in 0..mixed.edges.len() {
+            assert_eq!(
+                mixed.non_bridge_edges.contains(&edge),
+                mixed.is_connected_without(Some(edge))
+            );
+        }
+    }
+
+    #[test]
+    fn caps_events_and_stops_at_the_hard_step_limit() {
+        let mut sim =
+            GraphBhsSim::new(base_cfg(TopologySpec::Ring { nodes: 7 }, vec![3], 4)).unwrap();
+        sim.events = vec![
+            GraphEvent::TemporalDelay {
+                step: 0,
+                agent: 0,
+                node: 0,
+                port: 0
+            };
+            MAX_GRAPH_EVENTS
+        ];
+        sim.record(GraphEvent::TemporalDelay {
+            step: 1,
+            agent: 0,
+            node: 0,
+            port: 0,
+        });
+        assert_eq!(sim.events.len(), MAX_GRAPH_EVENTS);
+        assert_eq!(sim.last_events.len(), 1);
+        assert_eq!(sim.summary().dropped_events, 1);
+        sim.step = MAX_GRAPH_STEPS - 1;
+        assert_eq!(sim.step_once(), GraphOutcome::Incomplete);
+        assert_eq!(sim.step, MAX_GRAPH_STEPS);
+        assert_eq!(sim.step_once(), GraphOutcome::Incomplete);
+        assert_eq!(sim.step, MAX_GRAPH_STEPS);
+    }
+
+    #[test]
     fn s32_run_file_serializes_clean_json() {
         let mut sim =
             GraphBhsSim::new(base_cfg(TopologySpec::Ring { nodes: 6 }, vec![3], 2)).unwrap();
@@ -4153,6 +4714,14 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["format"], GRAPH_RUN_FORMAT);
         assert_eq!(v["summary"]["outcome"], "solved");
+        assert_eq!(v["summary"]["node_ids"], "labelled");
+        assert_eq!(
+            v["summary"]["knowledge"],
+            serde_json::json!({
+                "n": 6, "m": 6, "k": 2, "expected_holes": 1, "expected_black_links": 0,
+                "fault_bound": 0,
+            })
+        );
         assert_eq!(v["summary"]["discovered_holes"], serde_json::json!([3]));
         assert!(v["events"].as_array().unwrap().len() > 0);
     }

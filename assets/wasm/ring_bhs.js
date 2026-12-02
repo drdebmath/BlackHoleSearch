@@ -545,6 +545,27 @@ export class GraphEngine {
         }
     }
     /**
+     * @param {number} edge
+     * @param {number} round
+     * @returns {string}
+     */
+    edge_presence(edge, round) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.graphengine_edge_presence(retptr, this.__wbg_ptr, edge, round);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export_0(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @param {string} config_json
      */
     constructor(config_json) {

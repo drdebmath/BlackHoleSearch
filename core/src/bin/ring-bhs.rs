@@ -15,7 +15,7 @@
 //!                          [--gray-period P] [--gray-active-phase A] [--gray-pattern 1,0,...]
 //!                          [--black-links u-v,...] [--crash a@step,...]
 //!                          [--weak-byzantine a1,...] [--strong-byzantine a1,...]
-//!                          [--fault-bound F] [--dynamics static|1-interval|periodic:K]
+//!                          [--fault-bound F] [--dynamics static|1-interval|1-interval-seeded:S|periodic:K]
 //!                          [--max-steps K] [--out FILE]
 
 use ring_bhs::divide::{verify, DivideConfig, DivideSim, Outcome, Policy};
@@ -41,7 +41,7 @@ const USAGE: &str = "usage:
                          [--gray-period P] [--gray-active-phase A] [--gray-pattern 1,0,...]
                          [--black-links u-v,...] [--crash a@step,...]
                          [--weak-byzantine a1,...] [--strong-byzantine a1,...]
-                         [--fault-bound F] [--dynamics static|1-interval|periodic:K]
+                         [--fault-bound F] [--dynamics static|1-interval|1-interval-seeded:S|periodic:K]
                          [--max-steps K] [--out FILE]
 
 Exit codes: 0 solved/passed, 1 failed, 2 incomplete or usage error.";
@@ -375,6 +375,12 @@ fn parse_dynamics(raw: &str) -> Result<Dynamics, String> {
     if s == "1-interval" || s == "one-interval" {
         return Ok(Dynamics::OneInterval);
     }
+    if let Some(raw_seed) = s.strip_prefix("1-interval-seeded:") {
+        let seed = raw_seed
+            .parse::<u64>()
+            .map_err(|_| format!("invalid seed '{raw_seed}' in --dynamics"))?;
+        return Ok(Dynamics::OneIntervalSeeded { seed });
+    }
     if let Some(k_s) = s.strip_prefix("periodic:") {
         let period = k_s
             .trim()
@@ -383,7 +389,7 @@ fn parse_dynamics(raw: &str) -> Result<Dynamics, String> {
         return Ok(Dynamics::Periodic { period });
     }
     Err(format!(
-        "unknown dynamics '{raw}' (expected static|1-interval|periodic:K)"
+        "unknown dynamics '{raw}' (expected static|1-interval|1-interval-seeded:S|periodic:K)"
     ))
 }
 
@@ -515,6 +521,12 @@ fn graph_run(args: &[String]) -> Result<ExitCode, String> {
     };
     let agents = num(&f, "agents")?.unwrap_or(default_agents);
     let max_steps = num(&f, "max-steps")?.unwrap_or(10_000);
+    if max_steps > ring_bhs::graph_bhs::MAX_GRAPH_STEPS {
+        return Err(format!(
+            "--max-steps must be at most {}",
+            ring_bhs::graph_bhs::MAX_GRAPH_STEPS
+        ));
+    }
 
     let config = GraphBhsConfig {
         topology,
@@ -536,10 +548,12 @@ fn graph_run(args: &[String]) -> Result<ExitCode, String> {
 
     let mut sim = GraphBhsSim::new(config)?;
     let outcome = sim.run(max_steps);
-    write(
-        f.get("out"),
-        &serde_json::to_string_pretty(&sim.run_file()).unwrap(),
-    )?;
+    if f.contains_key("out") {
+        write(
+            f.get("out"),
+            &serde_json::to_string_pretty(&sim.run_file()).unwrap(),
+        )?;
+    }
     println!("{}", serde_json::to_string(&sim.summary()).unwrap());
 
     Ok(match outcome {

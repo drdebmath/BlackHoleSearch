@@ -1275,6 +1275,7 @@ impl Engine {
 #[wasm_bindgen]
 pub struct GraphEngine {
     sim: graph_bhs::GraphBhsSim,
+    layout: Vec<[f64; 2]>,
 }
 
 #[wasm_bindgen]
@@ -1284,21 +1285,22 @@ impl GraphEngine {
         let cfg: graph_bhs::GraphBhsConfig = serde_json::from_str(config_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid graph BHS config: {e}")))?;
         let sim = graph_bhs::GraphBhsSim::new(cfg).map_err(|e| JsValue::from_str(&e))?;
-        Ok(Self { sim })
+        let layout = sim.compute_layout();
+        Ok(Self { sim, layout })
     }
 
     pub fn snapshot(&self) -> String {
-        self.sim.snapshot_json()
+        self.sim.snapshot_json_with_layout(&self.layout)
     }
 
     pub fn step_once(&mut self) -> String {
         self.sim.step_once();
-        self.sim.snapshot_json()
+        self.sim.snapshot_json_with_layout(&self.layout)
     }
 
     pub fn step_round(&mut self) -> String {
         self.sim.step_round();
-        self.sim.snapshot_json()
+        self.sim.snapshot_json_with_layout(&self.layout)
     }
 
     pub fn run_steps(&mut self, max_steps: usize) -> String {
@@ -1309,7 +1311,11 @@ impl GraphEngine {
             }
             self.sim.step_once();
         }
-        self.sim.snapshot_json()
+        self.sim.snapshot_json_with_layout(&self.layout)
+    }
+
+    pub fn edge_presence(&self, edge: usize, round: usize) -> String {
+        serde_json::to_string(&self.sim.edge_presence(edge, round)).expect("serializable booleans")
     }
 
     pub fn export_run(&self) -> Result<String, JsValue> {

@@ -190,7 +190,7 @@ const CHARTS = [
     id: 'general-graph',
     title: 'General-graph BHS (S#32–S#36)',
     short: 'Arbitrary topologies, F2F/tokens, faults, gray holes & temporal',
-    blurb: 'Generalized cautious-walk BHS over port-labelled rings, trees, grids, complete graphs, hypercubes, and custom graphs. Supports sync/async, rooted/dispersed, whiteboard/F2F/tokens, gray holes, multiple holes, black links, crash/Byzantine faults, and temporal edges.',
+    blurb: 'Generalized cautious-walk BHS over port-labelled rings, trees, grids, complete graphs, hypercubes, and custom graphs. Supports rooted and dispersed teams, whiteboards, face-to-face exchange, tokens, and temporal edges. Gray-hole evidence requires synchronous timing without crash faults. Asynchronous face-to-face probes have no witness timeout.',
     notes: [
       'Honest decisions go strictly through decide_honest(), blind to hidden holes and black links.',
       'Exposed to the browser via GraphEngine in core/src/lib.rs with deterministic per-topology layouts.',

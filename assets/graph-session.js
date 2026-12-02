@@ -21,8 +21,12 @@ export class GraphSession {
     return this.history.length - 1;
   }
 
+  get replayLimited() {
+    return this.cursor === MAX_REPLAY_STEPS && this.state.outcome === 'running';
+  }
+
   get done() {
-    return this.state.outcome !== 'running';
+    return this.state.outcome !== 'running' || this.replayLimited;
   }
 
   dispose() {
@@ -35,7 +39,7 @@ export class GraphSession {
       this.cursor++;
       return this.state;
     }
-    if (this.done || this.history.length >= MAX_REPLAY_STEPS) return this.state;
+    if (this.done) return this.state;
     const next = JSON.parse(this.engine.step_once());
     this.history.push(next);
     this.cursor = this.history.length - 1;
@@ -43,11 +47,8 @@ export class GraphSession {
   }
 
   advanceRound() {
-    const count = this.config.timing === 'sync' ? 1 : Math.max(1, this.config.agents || 1);
-    for (let i = 0; i < count; i++) {
-      if (this.done) break;
-      this.advance();
-    }
+    const round = this.state.rounds;
+    while (!this.done && this.state.rounds === round) this.advance();
     return this.state;
   }
 
@@ -55,6 +56,10 @@ export class GraphSession {
     const target = Math.max(0, Math.min(this.history.length - 1, Math.trunc(idx)));
     this.cursor = target;
     return this.state;
+  }
+
+  edgePresence(edge) {
+    return edge.presence ?? JSON.parse(this.engine.edge_presence(edge.id, this.state.rounds));
   }
 
   export() {

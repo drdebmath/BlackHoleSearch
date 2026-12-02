@@ -15,6 +15,7 @@ export const engine_autoplay: (a: number, b: number, c: number) => void;
 export const engine_new: (a: number, b: number, c: number) => void;
 export const engine_snapshot: (a: number, b: number) => void;
 export const engine_step: (a: number, b: number, c: number, d: number) => void;
+export const graphengine_edge_presence: (a: number, b: number, c: number, d: number) => void;
 export const graphengine_export_run: (a: number, b: number) => void;
 export const graphengine_new: (a: number, b: number, c: number) => void;
 export const graphengine_run_steps: (a: number, b: number, c: number) => void;

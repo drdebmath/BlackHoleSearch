@@ -369,7 +369,7 @@ export const SETTINGS = [
       ['black', 'Black hole (always active)'],
       ['gray', 'Gray hole (intermittent)'],
     ],
-    hint: 'Black holes destroy every visitor; gray holes absorb periodically.',
+    hint: 'Gray holes absorb periodically and require synchronous timing without crash faults.',
   },
   {
     key: 'gray_period',
@@ -506,7 +506,8 @@ export const SETTINGS = [
     value: 'static',
     options: [
       ['static', 'Static graph'],
-      ['one_interval', '1-interval connected temporal'],
+      ['one_interval', '1-interval · rotating single edge'],
+      ['one_interval_seeded', '1-interval · seeded multi-edge removal'],
       ['periodic', 'Periodic edge schedule'],
     ],
     hint: 'Whether edges can temporarily disappear while maintaining connectivity.',
@@ -522,7 +523,21 @@ export const SETTINGS = [
     value: 3,
     parent: 'dynamics',
     showIf: (v) => !isRingAlgo(v.algorithm) && v.dynamics === 'periodic',
-    hint: 'Edge e is absent when (step + e) mod K = 0.',
+    hint: 'Edge e is absent when (round + e) mod K = 0.',
+  },
+  {
+    key: 'dynamics_seed',
+    group: 'scheduler',
+    label: 'Edge schedule seed',
+    kind: 'number',
+    min: 0,
+    max: 999999,
+    step: 1,
+    value: 7,
+    dice: 'Random seed',
+    parent: 'dynamics',
+    showIf: (v) => !isRingAlgo(v.algorithm) && v.dynamics === 'one_interval_seeded',
+    hint: 'Selects the spanning tree retained on alternating rounds.',
   },
 ];
 
@@ -605,13 +620,13 @@ export const EXAMPLES = [
   {
     id: 'grid-gray',
     title: 'Grid 3×3 · gray hole + tokens',
-    note: 'Async cautious walk with movable pebbles & intermittent gray hole',
+    note: 'Synchronous cautious walk with pebbles and an intermittent gray hole',
     algorithm: 'graph_bhs',
     settings: {
       topology: 'grid', grid_rows: 3, grid_cols: 3, placement: 'rooted',
       black_hole: '8', extra_holes: '', black_links: '', agents: 4,
       comm: 'tokens', tokens_per_agent: 2, hole_kind: 'gray', gray_period: 2, gray_active: 1,
-      fault_kind: 'none', timing: 'async', async_policy: 'round_robin', dynamics: 'static',
+      fault_kind: 'none', timing: 'sync', async_policy: 'round_robin', dynamics: 'static',
     },
     byzantine: [],
   },
@@ -705,6 +720,9 @@ export function locksForAlgorithm(algorithm, values) {
       dynamics: { value: 'static', reason: 'Assumes a static ring.' },
     };
   }
+  if (!isRingAlgo(algorithm) && values.hole_kind === 'gray') {
+    return { timing: { value: 'sync', reason: 'Gray-hole probes require a synchronous return deadline.' } };
+  }
   return {};
 }
 
@@ -761,7 +779,7 @@ export function buildGraphConfig(values, faultAgents) {
 
   const placement = values.placement === 'dispersed' ? { kind: 'dispersed' } : { kind: 'rooted', home: 0 };
   const agents = Math.max(2, Math.min(26, Number(values.agents) || 4));
-  const timing = values.timing === 'sync' ? 'sync' : 'async';
+  const timing = values.hole_kind === 'gray' || values.timing === 'sync' ? 'sync' : 'async';
   const policy = values.async_policy === 'random'
     ? { kind: 'random', seed: Math.max(1, Number(values.seed) || 7) }
     : values.async_policy === 'adversarial'
@@ -773,12 +791,14 @@ export function buildGraphConfig(values, faultAgents) {
     : { kind: 'black' };
   const dynamics = values.dynamics === 'one_interval'
     ? { kind: 'one_interval' }
+    : values.dynamics === 'one_interval_seeded'
+      ? { kind: 'one_interval_seeded', seed: Math.max(0, Number(values.dynamics_seed) || 0) }
     : values.dynamics === 'periodic'
       ? { kind: 'periodic', period: Math.max(2, Number(values.dynamics_period) || 3) }
       : { kind: 'static' };
 
   const cleanFaults = [...faultAgents].filter((id) => id >= 0 && id < agents).sort((a, b) => a - b);
-  const crash = values.fault_kind === 'crash'
+  const crash = values.fault_kind === 'crash' && values.hole_kind !== 'gray'
     ? cleanFaults.map((agent) => ({ agent, at_step: Math.max(1, Number(values.crash_step) || 2) }))
     : [];
   const weak_byzantine = values.fault_kind === 'weak_byzantine' ? cleanFaults : [];
