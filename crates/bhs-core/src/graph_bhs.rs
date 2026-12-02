@@ -399,7 +399,7 @@ impl Graph {
                 let nodes = rows
                     .checked_mul(*cols)
                     .ok_or_else(|| "grid dimensions overflow".to_string())?;
-                if *rows < 1 || *cols < 1 || nodes < 2 || nodes > MAX_GRAPH_NODES {
+                if *rows < 1 || *cols < 1 || !(2..=MAX_GRAPH_NODES).contains(&nodes) {
                     return Err(format!(
                         "grid requires 2..={MAX_GRAPH_NODES} nodes, got {rows}x{cols}"
                     ));
@@ -648,7 +648,7 @@ impl Graph {
     /// Deterministic temporal edge availability at a logical round.
     pub fn edge_available(&self, edge: usize, round: usize, dynamics: Dynamics) -> bool {
         let tree = match dynamics {
-            Dynamics::OneIntervalSeeded { seed } if round % 2 == 0 => {
+            Dynamics::OneIntervalSeeded { seed } if round.is_multiple_of(2) => {
                 self.seeded_spanning_tree(seed)
             }
             _ => Vec::new(),
@@ -676,7 +676,7 @@ impl Graph {
             Dynamics::OneIntervalSeeded { .. } => round % 2 == 1 || tree[edge_id],
             Dynamics::Periodic { period } => {
                 let p = period.max(2);
-                (round + edge_id) % p != 0
+                !(round + edge_id).is_multiple_of(p)
             }
         }
     }
@@ -3161,7 +3161,7 @@ impl GraphBhsSim {
                         score -= 500;
                     }
                     if a.is_byzantine() {
-                        score += if self.step % 3 == 0 { 200 } else { -100 };
+                        score += if self.step.is_multiple_of(3) { 200 } else { -100 };
                     } else {
                         let (rank, count) = self.colocated_info(id);
                         let view = self.build_local_view(id, rank, count);
@@ -3597,7 +3597,7 @@ impl GraphBhsSim {
         self.snapshot_json_with_layout(&self.compute_layout())
     }
 
-    pub(crate) fn snapshot_json_with_layout(&self, layout: &[[f64; 2]]) -> String {
+    pub fn snapshot_json_with_layout(&self, layout: &[[f64; 2]]) -> String {
         let n = self.graph.nodes;
         let window_start = self.rounds.saturating_sub(8);
         let hole_active = self.config.hole_kind.is_active_at(self.step);
@@ -4723,6 +4723,6 @@ mod tests {
             })
         );
         assert_eq!(v["summary"]["discovered_holes"], serde_json::json!([3]));
-        assert!(v["events"].as_array().unwrap().len() > 0);
+        assert!(!v["events"].as_array().unwrap().is_empty());
     }
 }

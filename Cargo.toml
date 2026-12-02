@@ -1,6 +1,16 @@
 [workspace]
-members = ["core"]
+members = ["crates/bhs-core", "crates/bhs-cli", "crates/bhs-wasm"]
 resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+
+[workspace.dependencies]
+bhs-core = { path = "crates/bhs-core" }
+serde = { version = "=1.0.217", features = ["derive"] }
+serde_json = "=1.0.135"
+wasm-bindgen = "=0.2.100"
 
 [profile.release]
 opt-level = "s"

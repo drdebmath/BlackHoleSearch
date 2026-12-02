@@ -1,0 +1,12 @@
+[package]
+name = "bhs-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ring-bhs"
+path = "src/main.rs"
+
+[dependencies]
+bhs-core.workspace = true
+serde_json.workspace = true

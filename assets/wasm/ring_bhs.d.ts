@@ -1,10 +1,7 @@
 /* tslint:disable */
 /* eslint-disable */
-export function verify_timed_case(nodes: number, fault_bound: number, black_hole: number, faulty_scouts: number): string;
 export function verify_divide(nodes: number, black_hole: number): string;
-/**
- * Wasm interface used by the viewer (`assets/divide.js`).
- */
+export function verify_timed_case(nodes: number, fault_bound: number, black_hole: number, faulty_scouts: number): string;
 export class DivideEngine {
   free(): void;
   constructor(config: string);
@@ -19,10 +16,6 @@ export class Engine {
   constructor(config: string);
   step(decisions: string): string;
   apply(decisions: string): void;
-  /**
-   * Batched representative tour; all moves still execute in Rust. The full
-   * decision history is returned so exported tours replay exactly.
-   */
   autoplay(rounds: number): string;
   snapshot(): string;
 }

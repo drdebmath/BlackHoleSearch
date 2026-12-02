@@ -185,9 +185,9 @@ decide from their own memory and local whiteboard only. A Rust checker explores
 CLI runs, replays and verifies the same engine:
 
 ```sh
-cargo run --release --bin ring-bhs -- divide run --nodes 6 --hole 4 --out run.json
-cargo run --release --bin ring-bhs -- divide replay run.json
-cargo run --release --bin ring-bhs -- divide verify --nodes 12
+cargo run --release -p bhs-cli --bin ring-bhs -- divide run --nodes 6 --hole 4 --out run.json
+cargo run --release -p bhs-cli --bin ring-bhs -- divide replay run.json
+cargo run --release -p bhs-cli --bin ring-bhs -- divide verify --nodes 12
 ```
 
 ## Adversarial schedules and replay
@@ -243,10 +243,14 @@ index.html                 Algorithm controls and viewer
 assets/app.js              DOM, SVG, playback
 assets/session.js          Wasm adapter, adversarial schedules, replay
 assets/wasm/               Compiled Rust and generated bindings
-core/src/lib.rs            Shared engine, earlier protocols, action validation
-core/src/timed.rs          General-f timed scouts and exact message checker
-core/src/divide.rs         Divide baseline (two agents, async), exhaustive checker
-core/src/bin/ring-bhs.rs   Native CLI: divide run / replay / verify
+crates/bhs-core/src/lib.rs     Shared engine, earlier protocols, action validation
+crates/bhs-core/src/timed.rs   General-f timed scouts and exact message checker
+crates/bhs-core/src/divide.rs  Divide baseline (two agents, async), exhaustive checker
+crates/bhs-core/src/graph_bhs.rs  General-graph BHS engine
+crates/bhs-cli/src/main.rs     Native CLI `ring-bhs`: divide run / replay / verify, graph run
+crates/bhs-wasm/src/lib.rs     wasm-bindgen bindings (Engine, DivideEngine, GraphEngine)
+docs/core-schema.md        CLI flags, limits and JSON output schema
+scripts/check-wasm-parity.mjs  Native vs Wasm parity matrix
 divide.html, assets/divide.*  Divide viewer
 docs/divide.md             Divide model, hand trace, verification
 PROOF.md                   Correctness and adversary reduction proof

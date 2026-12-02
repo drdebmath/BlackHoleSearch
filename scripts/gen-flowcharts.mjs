@@ -13,10 +13,10 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const REPO_URL = 'https://github.com/drdebmath/BlackHoleSearch/blob/main';
 
-const LIB = 'core/src/lib.rs';
-const TIMED = 'core/src/timed.rs';
-const DIVIDE = 'core/src/divide.rs';
-const GRAPH = 'core/src/graph_bhs.rs';
+const LIB = 'crates/bhs-core/src/lib.rs';
+const TIMED = 'crates/bhs-core/src/timed.rs';
+const DIVIDE = 'crates/bhs-core/src/divide.rs';
+const GRAPH = 'crates/bhs-core/src/graph_bhs.rs';
 
 const len = (s) => [...s].length;
 function esc(s, quote = true) {
@@ -151,7 +151,7 @@ const CHARTS = [
     ],
     lanes: ['rows', [['Class enumeration', 0, 1], ['Branch quotient', 2, 4]]],
     nodes: [
-      node('v_entry', 'Verify symmetry class', 1, 0, 'entry', [TIMED, 'verify_timed_case'], 'verify_timed_case()', 'WASM entry point verifying one (n, f, hole, faulty_scouts) equivalence class.'),
+      node('v_entry', 'Verify symmetry class', 1, 0, 'entry', [TIMED, 'verify'], 'verify()', 'Exact checker (exposed to the browser as verify_timed_case in bhs-wasm) verifying one (n, f, hole, faulty_scouts) equivalence class.'),
       node('v_run', 'Explore message tree', 1, 1, 'step', [TIMED, 'verify'], 'timed::verify()', 'DFS over all legal Byzantine actions per writing opportunity for the class.'),
       node('v_red', 'Reduce irrelevant board', 1, 2, 'step', [TIMED, 'reduce'], 'reduce()', 'Normalizes non-RETURN_OK records that cannot affect honest control state.'),
       node('v_eq', 'Compare control states', 1, 3, 'decision', [TIMED, 'same_control'], 'same_control()', 'Checks whether two reduced branches yield identical future honest transitions.'),
@@ -193,7 +193,7 @@ const CHARTS = [
     blurb: 'Generalized cautious-walk BHS over port-labelled rings, trees, grids, complete graphs, hypercubes, and custom graphs. Supports rooted and dispersed teams, whiteboards, face-to-face exchange, tokens, and temporal edges. Gray-hole evidence requires synchronous timing without crash faults. Asynchronous face-to-face probes have no witness timeout.',
     notes: [
       'Honest decisions go strictly through decide_honest(), blind to hidden holes and black links.',
-      'Exposed to the browser via GraphEngine in core/src/lib.rs with deterministic per-topology layouts.',
+      'Exposed to the browser via GraphEngine in crates/bhs-core/src/lib.rs with deterministic per-topology layouts.',
     ],
     lanes: ['rows', [['Step dispatch', 0, 2], ['Decision & outcome', 3, 4]]],
     nodes: [
@@ -514,7 +514,7 @@ const PAGE = `<!DOCTYPE html>
         <li><svg width="18" height="18" viewBox="-9 -9 18 18" class="k-out">__IC_OUT__</svg>Pass end</li>
         <li><span class="tag">&lt;/&gt;</span>Rust source</li>
       </ul>
-      <p class="nav-foot">Generated directly from <code>core/src/*.rs</code>. See <a href="PROOF.md">PROOF.md</a> for the general-f theorem.</p>
+      <p class="nav-foot">Generated directly from <code>crates/bhs-core/src/*.rs</code>. See <a href="PROOF.md">PROOF.md</a> for the general-f theorem.</p>
     </nav>
     <main class="docs-content">
 __CHARTS__

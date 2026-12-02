@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "sh scripts/build.sh",
-    "test": "cargo test --workspace && node --test tests/*.test.mjs",
+    "test": "cargo test --workspace && cargo build -q -p bhs-cli && node --test tests/*.test.mjs && node scripts/check-wasm-parity.mjs",
     "serve": "python3 -m http.server 8000 --bind 127.0.0.1"
   }
 }

@@ -57,17 +57,15 @@ function takeObject(idx) {
 }
 /**
  * @param {number} nodes
- * @param {number} fault_bound
  * @param {number} black_hole
- * @param {number} faulty_scouts
  * @returns {string}
  */
-export function verify_timed_case(nodes, fault_bound, black_hole, faulty_scouts) {
+export function verify_divide(nodes, black_hole) {
     let deferred2_0;
     let deferred2_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.verify_timed_case(retptr, nodes, fault_bound, black_hole, faulty_scouts);
+        wasm.verify_divide(retptr, nodes, black_hole);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -89,15 +87,17 @@ export function verify_timed_case(nodes, fault_bound, black_hole, faulty_scouts)
 
 /**
  * @param {number} nodes
+ * @param {number} fault_bound
  * @param {number} black_hole
+ * @param {number} faulty_scouts
  * @returns {string}
  */
-export function verify_divide(nodes, black_hole) {
+export function verify_timed_case(nodes, fault_bound, black_hole, faulty_scouts) {
     let deferred2_0;
     let deferred2_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.verify_divide(retptr, nodes, black_hole);
+        wasm.verify_timed_case(retptr, nodes, fault_bound, black_hole, faulty_scouts);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -190,9 +190,7 @@ function getArrayU32FromWasm0(ptr, len) {
 const DivideEngineFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_divideengine_free(ptr >>> 0, 1));
-/**
- * Wasm interface used by the viewer (`assets/divide.js`).
- */
+
 export class DivideEngine {
 
     static __wrap(ptr) {
@@ -429,8 +427,6 @@ export class Engine {
         }
     }
     /**
-     * Batched representative tour; all moves still execute in Rust. The full
-     * decision history is returned so exported tours replay exactly.
      * @param {number} rounds
      * @returns {string}
      */

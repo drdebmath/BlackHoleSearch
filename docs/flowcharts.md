@@ -44,7 +44,7 @@ flowchart TD
 - Honest agents never read the observer black-hole coordinate; destruction occurs only on arrival.
 - Invalid explicit false warnings (pointing at the real hole) are rejected atomically.
 
-`step` — [`core/src/lib.rs:711`](../core/src/lib.rs#L711)
+`step` — [`crates/bhs-core/src/lib.rs:712`](../crates/bhs-core/src/lib.rs#L712)
 
 ```rust
 pub fn step(&mut self, decisions: Vec<Decision>) -> Result<(), String> {
@@ -135,7 +135,7 @@ pub fn step(&mut self, decisions: Vec<Decision>) -> Result<(), String> {
     // … (truncated in flowchart view; open full file on GitHub)
 ```
 
-`writers` — [`core/src/lib.rs:401`](../core/src/lib.rs#L401)
+`writers` — [`crates/bhs-core/src/lib.rs:402`](../crates/bhs-core/src/lib.rs#L402)
 
 ```rust
 fn writers(&self) -> Vec<Intent> {
@@ -226,7 +226,7 @@ fn writers(&self) -> Vec<Intent> {
     // … (truncated in flowchart view; open full file on GitHub)
 ```
 
-`write` — [`core/src/lib.rs:586`](../core/src/lib.rs#L586)
+`write` — [`crates/bhs-core/src/lib.rs:587`](../crates/bhs-core/src/lib.rs#L587)
 
 ```rust
 fn write(&mut self, records: Vec<Intent>, decisions: &[Decision]) {
@@ -285,7 +285,7 @@ fn write(&mut self, records: Vec<Intent>, decisions: &[Decision]) {
 }
 ```
 
-`next_moves` — [`core/src/lib.rs:545`](../core/src/lib.rs#L545)
+`next_moves` — [`crates/bhs-core/src/lib.rs:546`](../crates/bhs-core/src/lib.rs#L546)
 
 ```rust
 pub fn next_moves(&self) -> Vec<Motion> {
@@ -361,7 +361,7 @@ flowchart TD
 - At least one scout and one guard are honest for every f > 0 (see PROOF.md).
 - False warnings cannot forge a RETURN_OK receipt, so 0 receipts after f + 1 slots certifies v_d.
 
-`step_timed` — [`core/src/timed.rs:84`](../core/src/timed.rs#L84)
+`step_timed` — [`crates/bhs-core/src/timed.rs:84`](../crates/bhs-core/src/timed.rs#L84)
 
 ```rust
 pub(crate) fn step_timed(&mut self, decisions: Vec<Decision>) -> Result<(), String> {
@@ -452,7 +452,7 @@ pub(crate) fn step_timed(&mut self, decisions: Vec<Decision>) -> Result<(), Stri
     // … (truncated in flowchart view; open full file on GitHub)
 ```
 
-`timed_writers` — [`core/src/timed.rs:24`](../core/src/timed.rs#L24)
+`timed_writers` — [`crates/bhs-core/src/timed.rs:24`](../crates/bhs-core/src/timed.rs#L24)
 
 ```rust
 pub(crate) fn timed_writers(&self) -> Vec<Intent> {
@@ -485,7 +485,7 @@ pub(crate) fn timed_writers(&self) -> Vec<Intent> {
 }
 ```
 
-`timed_next_moves` — [`core/src/timed.rs:52`](../core/src/timed.rs#L52)
+`timed_next_moves` — [`crates/bhs-core/src/timed.rs:52`](../crates/bhs-core/src/timed.rs#L52)
 
 ```rust
 pub(crate) fn timed_next_moves(&self) -> Vec<Motion> {
@@ -522,7 +522,7 @@ pub(crate) fn timed_next_moves(&self) -> Vec<Motion> {
 }
 ```
 
-`timed_receipts` — [`core/src/timed.rs:9`](../core/src/timed.rs#L9)
+`timed_receipts` — [`crates/bhs-core/src/timed.rs:9`](../crates/bhs-core/src/timed.rs#L9)
 
 ```rust
 pub(crate) fn timed_receipts(&self) -> Vec<usize> {
@@ -571,7 +571,7 @@ flowchart TD
 - A hole is certified only by interrupted own trails from two distinct agent IDs.
 - A Byzantine follower may omit the home report, triggering P2 activation cleanly.
 
-`local_support` — [`core/src/lib.rs:368`](../core/src/lib.rs#L368)
+`local_support` — [`crates/bhs-core/src/lib.rs:369`](../crates/bhs-core/src/lib.rs#L369)
 
 ```rust
 fn local_support(&self, node: usize, witnessed_missing: bool) -> Vec<usize> {
@@ -609,7 +609,7 @@ fn local_support(&self, node: usize, witnessed_missing: bool) -> Vec<usize> {
 }
 ```
 
-`certify` — [`core/src/lib.rs:640`](../core/src/lib.rs#L640)
+`certify` — [`crates/bhs-core/src/lib.rs:641`](../crates/bhs-core/src/lib.rs#L641)
 
 ```rust
 fn certify(&mut self, ids: &[usize], support: Vec<usize>) {
@@ -629,7 +629,7 @@ fn certify(&mut self, ids: &[usize], support: Vec<usize>) {
 }
 ```
 
-`begin_retreat` — [`core/src/lib.rs:671`](../core/src/lib.rs#L671)
+`begin_retreat` — [`crates/bhs-core/src/lib.rs:672`](../crates/bhs-core/src/lib.rs#L672)
 
 ```rust
 fn begin_retreat(&mut self, ids: Vec<usize>) {
@@ -653,7 +653,7 @@ fn begin_retreat(&mut self, ids: Vec<usize>) {
 }
 ```
 
-`release_pair` — [`core/src/lib.rs:655`](../core/src/lib.rs#L655)
+`release_pair` — [`crates/bhs-core/src/lib.rs:656`](../crates/bhs-core/src/lib.rs#L656)
 
 ```rust
 fn release_pair(&mut self, stage: usize) {
@@ -696,7 +696,7 @@ flowchart TD
 - Simultaneous starts (gap = 0) can lose all agents honestly without fabricating success.
 - A 3-round launch gap separates full F,F,B cycles so trailing readers witness expired obligations.
 
-`step_ffb` — [`core/src/lib.rs:1024`](../core/src/lib.rs#L1024)
+`step_ffb` — [`crates/bhs-core/src/lib.rs:1025`](../crates/bhs-core/src/lib.rs#L1025)
 
 ```rust
 fn step_ffb(&mut self, decisions: Vec<Decision>) -> Result<(), String> {
@@ -787,7 +787,7 @@ fn step_ffb(&mut self, decisions: Vec<Decision>) -> Result<(), String> {
     // … (truncated in flowchart view; open full file on GitHub)
 ```
 
-`ffb_writers` — [`core/src/lib.rs:947`](../core/src/lib.rs#L947)
+`ffb_writers` — [`crates/bhs-core/src/lib.rs:948`](../crates/bhs-core/src/lib.rs#L948)
 
 ```rust
 fn ffb_writers(&self) -> Vec<Intent> {
@@ -842,7 +842,7 @@ fn ffb_writers(&self) -> Vec<Intent> {
 }
 ```
 
-`ffb_support` — [`core/src/lib.rs:930`](../core/src/lib.rs#L930)
+`ffb_support` — [`crates/bhs-core/src/lib.rs:931`](../crates/bhs-core/src/lib.rs#L931)
 
 ```rust
 fn ffb_support(&self, node: usize) -> Vec<usize> {
@@ -864,7 +864,7 @@ fn ffb_support(&self, node: usize) -> Vec<usize> {
 }
 ```
 
-`ffb_next_moves` — [`core/src/lib.rs:997`](../core/src/lib.rs#L997)
+`ffb_next_moves` — [`crates/bhs-core/src/lib.rs:998`](../crates/bhs-core/src/lib.rs#L998)
 
 ```rust
 fn ffb_next_moves(&self) -> Vec<Motion> {
@@ -905,7 +905,7 @@ Verifies every black-hole location and every placement of up to f Byzantine agen
 ```mermaid
 flowchart TD
     subgraph lane0["Class enumeration"]
-        v_entry(["Verify symmetry class<br/><small>verify_timed_case()</small>"])
+        v_entry(["Verify symmetry class<br/><small>verify()</small>"])
         v_run["Explore message tree<br/><small>timed::verify()</small>"]
     end
     subgraph lane1["Branch quotient"]
@@ -922,23 +922,7 @@ flowchart TD
 - Full proof and theorem statement live in PROOF.md.
 - Guards never write, and non-return records never alter guard control flow, collapsing the state space.
 
-`verify_timed_case` — [`core/src/timed.rs:346`](../core/src/timed.rs#L346)
-
-```rust
-#[wasm_bindgen]
-pub fn verify_timed_case(
-    nodes: usize,
-    fault_bound: usize,
-    black_hole: usize,
-    faulty_scouts: usize,
-) -> Result<String, JsValue> {
-    verify(nodes, fault_bound, black_hole, faulty_scouts)
-        .map(|r| serde_json::to_string(&r).unwrap())
-        .map_err(|e| JsValue::from_str(&e))
-}
-```
-
-`verify` — [`core/src/timed.rs:234`](../core/src/timed.rs#L234)
+`verify` — [`crates/bhs-core/src/timed.rs:234`](../crates/bhs-core/src/timed.rs#L234)
 
 ```rust
 pub fn verify(
@@ -1029,7 +1013,7 @@ pub fn verify(
     // … (truncated in flowchart view; open full file on GitHub)
 ```
 
-`reduce` — [`core/src/timed.rs:190`](../core/src/timed.rs#L190)
+`reduce` — [`crates/bhs-core/src/timed.rs:190`](../crates/bhs-core/src/timed.rs#L190)
 
 ```rust
 fn reduce(s: &mut Simulation) {
@@ -1039,7 +1023,7 @@ fn reduce(s: &mut Simulation) {
 }
 ```
 
-`same_control` — [`core/src/timed.rs:195`](../core/src/timed.rs#L195)
+`same_control` — [`crates/bhs-core/src/timed.rs:195`](../crates/bhs-core/src/timed.rs#L195)
 
 ```rust
 fn same_control(a: &Simulation, b: &Simulation) -> bool {
@@ -1082,7 +1066,7 @@ flowchart TD
 - decide(memory, whiteboard, n) is a pure function with zero access to the hole coordinate.
 - Delaying an agent is completely indistinguishable to its partner from losing it.
 
-`act` — [`core/src/divide.rs:410`](../core/src/divide.rs#L410)
+`act` — [`crates/bhs-core/src/divide.rs:409`](../crates/bhs-core/src/divide.rs#L409)
 
 ```rust
 /// One atomic action of `agent`. Returns the events and whether it moved.
@@ -1112,7 +1096,7 @@ pub fn act(&mut self, agent: usize, hole: usize) -> Result<(Vec<Event>, bool), S
 }
 ```
 
-`decide` — [`core/src/divide.rs:208`](../core/src/divide.rs#L208)
+`decide` — [`crates/bhs-core/src/divide.rs:207`](../crates/bhs-core/src/divide.rs#L207)
 
 ```rust
 /// The protocol. Reads only the agent's own memory and the local whiteboard.
@@ -1203,7 +1187,7 @@ pub fn decide(memory: &Memory, board: &Board, n: usize) -> Act {
     // … (truncated in flowchart view; open full file on GitHub)
 ```
 
-`split` — [`core/src/divide.rs:198`](../core/src/divide.rs#L198)
+`split` — [`crates/bhs-core/src/divide.rs:197`](../crates/bhs-core/src/divide.rs#L197)
 
 ```rust
 /// Step 1 / Step 4: split the unexplored path between the right frontier `r`
@@ -1217,7 +1201,7 @@ pub fn split(r: usize, l: usize, n: usize) -> (usize, usize, usize) {
 }
 ```
 
-`verify` — [`core/src/divide.rs:671`](../core/src/divide.rs#L671)
+`verify` — [`crates/bhs-core/src/divide.rs:670`](../crates/bhs-core/src/divide.rs#L670)
 
 ```rust
 /// Explores the reachable state graph of (memories, liveness, whiteboards).
@@ -1333,9 +1317,9 @@ flowchart TD
 ```
 
 - Honest decisions go strictly through decide_honest(), blind to hidden holes and black links.
-- Exposed to the browser via GraphEngine in core/src/lib.rs with deterministic per-topology layouts.
+- Exposed to the browser via GraphEngine in crates/bhs-core/src/lib.rs with deterministic per-topology layouts.
 
-`step_once` — [`core/src/graph_bhs.rs:3385`](../core/src/graph_bhs.rs#L3385)
+`step_once` — [`crates/bhs-core/src/graph_bhs.rs:3385`](../crates/bhs-core/src/graph_bhs.rs#L3385)
 
 ```rust
 /// Execute one atomic step (one synchronous round or one asynchronous agent activation).
@@ -1356,7 +1340,7 @@ pub fn step_once(&mut self) -> GraphOutcome {
 }
 ```
 
-`step_sync` — [`core/src/graph_bhs.rs:3047`](../core/src/graph_bhs.rs#L3047)
+`step_sync` — [`crates/bhs-core/src/graph_bhs.rs:3047`](../crates/bhs-core/src/graph_bhs.rs#L3047)
 
 ```rust
 /// Synchronous round: all enabled agents observe, decide, then act.
@@ -1422,7 +1406,7 @@ fn step_sync(&mut self) {
 }
 ```
 
-`step_async` — [`core/src/graph_bhs.rs:3198`](../core/src/graph_bhs.rs#L3198)
+`step_async` — [`crates/bhs-core/src/graph_bhs.rs:3198`](../crates/bhs-core/src/graph_bhs.rs#L3198)
 
 ```rust
 /// Asynchronous atomic step: scheduler selects one enabled agent.
@@ -1464,7 +1448,7 @@ fn step_async(&mut self) {
 }
 ```
 
-`decide_honest` — [`core/src/graph_bhs.rs:1171`](../core/src/graph_bhs.rs#L1171)
+`decide_honest` — [`crates/bhs-core/src/graph_bhs.rs:1171`](../crates/bhs-core/src/graph_bhs.rs#L1171)
 
 ```rust
 /// Pure, hole-blind decision function for an honest agent.
@@ -1555,7 +1539,7 @@ pub fn decide_honest(agent: &AgentState, view: &LocalView, params: &PublicParams
     // … (truncated in flowchart view; open full file on GitHub)
 ```
 
-`evaluate_outcome` — [`core/src/graph_bhs.rs:3236`](../core/src/graph_bhs.rs#L3236)
+`evaluate_outcome` — [`crates/bhs-core/src/graph_bhs.rs:3236`](../crates/bhs-core/src/graph_bhs.rs#L3236)
 
 ```rust
 fn evaluate_outcome(&mut self) {

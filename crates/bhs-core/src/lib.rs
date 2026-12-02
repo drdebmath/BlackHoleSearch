@@ -3,10 +3,11 @@
 //! F/F/B modes retain their five-agent, one-fault configurations.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use wasm_bindgen::prelude::*;
 pub mod divide;
 pub mod graph_bhs;
 mod timed;
+
+pub use timed::verify as verify_timed;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1129,7 +1130,7 @@ impl Simulation {
         }
         Ok(())
     }
-    fn snapshot_json(&self) -> String {
+    pub fn snapshot_json(&self) -> String {
         let mut value = serde_json::to_value(self).unwrap();
         value["pending"] = serde_json::to_value(self.pending()).unwrap();
         value["next_moves"] = serde_json::to_value(self.next_moves()).unwrap();
@@ -1209,47 +1210,17 @@ impl Simulation {
         }
         value.to_string()
     }
-}
-#[wasm_bindgen]
-pub struct Engine {
-    simulation: Simulation,
-}
-#[wasm_bindgen]
-impl Engine {
-    #[wasm_bindgen(constructor)]
-    pub fn new(config: &str) -> Result<Engine, JsValue> {
-        let config = serde_json::from_str(config)
-            .map_err(|e| JsValue::from_str(&format!("Invalid configuration: {e}")))?;
-        Ok(Self {
-            simulation: Simulation::new(config).map_err(|e| JsValue::from_str(&e))?,
-        })
-    }
-    pub fn snapshot(&self) -> String {
-        self.simulation.snapshot_json()
-    }
-    pub fn step(&mut self, decisions: &str) -> Result<String, JsValue> {
-        self.apply(decisions)?;
-        Ok(self.snapshot())
-    }
-    pub fn apply(&mut self, decisions: &str) -> Result<(), JsValue> {
-        let decisions = serde_json::from_str(decisions)
-            .map_err(|e| JsValue::from_str(&format!("Invalid decisions: {e}")))?;
-        self.simulation
-            .step(decisions)
-            .map_err(|e| JsValue::from_str(&e))
-    }
+
     /// Batched representative tour; all moves still execute in Rust. The full
     /// decision history is returned so exported tours replay exactly.
-    pub fn autoplay(&mut self, rounds: usize) -> Result<String, JsValue> {
-        if self.simulation.config.algorithm != Algorithm::TimedScouts || rounds > 2000 {
-            return Err(JsValue::from_str(
-                "Tour batches require timed scouts and at most 2000 rounds.",
-            ));
+    pub fn autoplay(&mut self, rounds: usize) -> Result<String, String> {
+        if self.config.algorithm != Algorithm::TimedScouts || rounds > 2000 {
+            return Err("Tour batches require timed scouts and at most 2000 rounds.".into());
         }
         let mut transitions = vec![];
         let mut frames = vec![];
         for _ in 0..rounds {
-            let s = &self.simulation;
+            let s = &*self;
             if s.demo_complete {
                 break;
             }
@@ -1263,67 +1234,11 @@ impl Engine {
                 })
                 .collect();
             transitions.push(ds.clone());
-            self.simulation
-                .step(ds)
-                .map_err(|e| JsValue::from_str(&e))?;
+            self.step(ds)?;
         }
-        Ok(serde_json::json!({"state":serde_json::from_str::<serde_json::Value>(&self.snapshot()).unwrap(),"transitions":transitions,"frames":frames}).to_string())
+        Ok(serde_json::json!({"state":serde_json::from_str::<serde_json::Value>(&self.snapshot_json()).unwrap(),"transitions":transitions,"frames":frames}).to_string())
     }
 }
-
-/// WebAssembly wrapper for the general-graph Black Hole Search engine (`graph_bhs`).
-#[wasm_bindgen]
-pub struct GraphEngine {
-    sim: graph_bhs::GraphBhsSim,
-    layout: Vec<[f64; 2]>,
-}
-
-#[wasm_bindgen]
-impl GraphEngine {
-    #[wasm_bindgen(constructor)]
-    pub fn new(config_json: &str) -> Result<GraphEngine, JsValue> {
-        let cfg: graph_bhs::GraphBhsConfig = serde_json::from_str(config_json)
-            .map_err(|e| JsValue::from_str(&format!("Invalid graph BHS config: {e}")))?;
-        let sim = graph_bhs::GraphBhsSim::new(cfg).map_err(|e| JsValue::from_str(&e))?;
-        let layout = sim.compute_layout();
-        Ok(Self { sim, layout })
-    }
-
-    pub fn snapshot(&self) -> String {
-        self.sim.snapshot_json_with_layout(&self.layout)
-    }
-
-    pub fn step_once(&mut self) -> String {
-        self.sim.step_once();
-        self.sim.snapshot_json_with_layout(&self.layout)
-    }
-
-    pub fn step_round(&mut self) -> String {
-        self.sim.step_round();
-        self.sim.snapshot_json_with_layout(&self.layout)
-    }
-
-    pub fn run_steps(&mut self, max_steps: usize) -> String {
-        let cap = max_steps.min(5000);
-        for _ in 0..cap {
-            if self.sim.outcome != graph_bhs::GraphOutcome::Running {
-                break;
-            }
-            self.sim.step_once();
-        }
-        self.sim.snapshot_json_with_layout(&self.layout)
-    }
-
-    pub fn edge_presence(&self, edge: usize, round: usize) -> String {
-        serde_json::to_string(&self.sim.edge_presence(edge, round)).expect("serializable booleans")
-    }
-
-    pub fn export_run(&self) -> Result<String, JsValue> {
-        serde_json::to_string_pretty(&self.sim.run_file())
-            .map_err(|e| JsValue::from_str(&format!("Failed to serialize run: {e}")))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -24,7 +24,6 @@
 //! the simulator, to destroy an agent arriving there and to check results.
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use wasm_bindgen::prelude::*;
 
 pub const MIN_NODES: usize = 3;
 /// Interactive and CLI limit; the exhaustive checker has its own lower limit.
@@ -765,47 +764,6 @@ pub fn verify(nodes: usize, black_hole: usize) -> Result<Verification, String> {
 }
 
 /// Wasm interface used by the viewer (`assets/divide.js`).
-#[wasm_bindgen]
-pub struct DivideEngine {
-    sim: DivideSim,
-}
-#[wasm_bindgen]
-impl DivideEngine {
-    #[wasm_bindgen(constructor)]
-    pub fn new(config: &str) -> Result<DivideEngine, JsValue> {
-        let config: DivideConfig = serde_json::from_str(config)
-            .map_err(|e| JsValue::from_str(&format!("Invalid configuration: {e}")))?;
-        Ok(Self {
-            sim: DivideSim::new(config).map_err(|e| JsValue::from_str(&e))?,
-        })
-    }
-    pub fn replay(file: &str) -> Result<DivideEngine, JsValue> {
-        Ok(Self {
-            sim: DivideSim::replay(file).map_err(|e| JsValue::from_str(&e))?,
-        })
-    }
-    pub fn snapshot(&self) -> String {
-        self.sim.snapshot().to_string()
-    }
-    pub fn step(&mut self, agent: usize) -> Result<String, JsValue> {
-        self.sim.step(agent).map_err(|e| JsValue::from_str(&e))?;
-        Ok(self.snapshot())
-    }
-    pub fn export(&self) -> String {
-        serde_json::to_string_pretty(&self.sim.run_file()).unwrap()
-    }
-    pub fn schedule(&self) -> Vec<usize> {
-        self.sim.schedule.clone()
-    }
-}
-
-#[wasm_bindgen]
-pub fn verify_divide(nodes: usize, black_hole: usize) -> Result<String, JsValue> {
-    verify(nodes, black_hole)
-        .map(|r| serde_json::to_string(&r).unwrap())
-        .map_err(|e| JsValue::from_str(&e))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

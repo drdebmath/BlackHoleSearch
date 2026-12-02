@@ -4,7 +4,7 @@
 Black Hole in an Anonymous Ring*, Algorithmica 48(1):67–90 (2007); preliminary
 version DISC 2001. Implemented: Section 2.2 (Cautious Walk, Rules 1–2) and
 Section 3.1, **Algorithm 1 (Divide)**; Theorem 2 gives 2n log n + O(n) moves.
-Code: [`core/src/divide.rs`](../core/src/divide.rs).
+Code: [`crates/bhs-core/src/divide.rs`](../crates/bhs-core/src/divide.rs).
 
 ## Model assumptions (as implemented)
 

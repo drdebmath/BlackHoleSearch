@@ -18,8 +18,8 @@
 //!                          [--fault-bound F] [--dynamics static|1-interval|1-interval-seeded:S|periodic:K]
 //!                          [--max-steps K] [--out FILE]
 
-use ring_bhs::divide::{verify, DivideConfig, DivideSim, Outcome, Policy};
-use ring_bhs::graph_bhs::{
+use bhs_core::divide::{verify, DivideConfig, DivideSim, Outcome, Policy};
+use bhs_core::graph_bhs::{
     CommModel, CrashSpec, Dynamics, GraphBhsConfig, GraphBhsSim, GraphOutcome, HoleKind, Placement,
     SchedulePolicy, Timing, TopologySpec,
 };
@@ -247,7 +247,7 @@ fn factor_grid(n: usize) -> Result<(usize, usize), String> {
         return Err("grid requires at least 2 nodes".into());
     }
     let mut r = (n as f64).sqrt() as usize;
-    while r > 1 && n % r != 0 {
+    while r > 1 && !n.is_multiple_of(r) {
         r -= 1;
     }
     Ok((r, n / r))
@@ -521,10 +521,10 @@ fn graph_run(args: &[String]) -> Result<ExitCode, String> {
     };
     let agents = num(&f, "agents")?.unwrap_or(default_agents);
     let max_steps = num(&f, "max-steps")?.unwrap_or(10_000);
-    if max_steps > ring_bhs::graph_bhs::MAX_GRAPH_STEPS {
+    if max_steps > bhs_core::graph_bhs::MAX_GRAPH_STEPS {
         return Err(format!(
             "--max-steps must be at most {}",
-            ring_bhs::graph_bhs::MAX_GRAPH_STEPS
+            bhs_core::graph_bhs::MAX_GRAPH_STEPS
         ));
     }
 

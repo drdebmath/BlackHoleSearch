@@ -343,18 +343,6 @@ pub fn verify(
     Ok(result)
 }
 
-#[wasm_bindgen]
-pub fn verify_timed_case(
-    nodes: usize,
-    fault_bound: usize,
-    black_hole: usize,
-    faulty_scouts: usize,
-) -> Result<String, JsValue> {
-    verify(nodes, fault_bound, black_hole, faulty_scouts)
-        .map(|r| serde_json::to_string(&r).unwrap())
-        .map_err(|e| JsValue::from_str(&e))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
